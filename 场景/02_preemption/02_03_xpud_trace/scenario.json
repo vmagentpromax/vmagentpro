@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "02_03",
   "name": "抢占 · 独立 XPU-D 回放",
   "method": "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。开窗背景留在观测原机，预先冻结放置。",
@@ -33,6 +33,9 @@
     "LP": 29
   },
   "gpu_arrival_tasks": 17483,
+  "arrival_generation_counts": {
+    "first_observed_hour_hash": 119000
+  },
   "task_duration_sources": {
     "pod_model_request_matched_median_execution_span": 17483,
     "presence_remaining_proxy": 557,
@@ -60,7 +63,7 @@
   },
   "sha256": {
     "nodes.csv": "8cf57337b6ac1a73fb20fd06e786f47a5622aa552b500c4443fd6cd886592e5b",
-    "tasks.csv": "896e976957843919b1a5803605368774d1cf47073c775db1fcfb66e59674e49b",
+    "tasks.csv": "9d34831689d5acd5e4d94ed9d6bb60cc74b38ff12385814538b9fcea2a4f3bb5",
     "initial_placement.csv": "12e6d365e909e0a2bc9b0fdc0837f5aaa40abe3559674d8039888b9658d677a3"
   }
 }

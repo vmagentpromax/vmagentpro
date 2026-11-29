@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "03_04",
   "name": "强度 · 高 GPU / 高 CPU",
   "method": "固定到达时刻、每小时任务数和机型，按完整任务模板的资源工作量混合出四个容量档。",
@@ -34,6 +34,9 @@
     "LP": 8
   },
   "gpu_arrival_tasks": 5693,
+  "arrival_generation_counts": {
+    "fixed_trace_hour_slot_template": 118425
+  },
   "task_duration_sources": {
     "job_median_duration": 5693,
     "observed_presence_span": 112732,
@@ -62,7 +65,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "b7510586a757ada85c46f4a7650a067a028077e48fe302d748bf95e326717570",
+    "tasks.csv": "27b9155e77f94c934a977a90e7927323bf24495ac99e924397cbd83d4cc7b325",
     "initial_placement.csv": "df10d2a67344de1e954048b95a4fd8510475e96da7ad81a0d707ca0c0cce179c"
   }
 }

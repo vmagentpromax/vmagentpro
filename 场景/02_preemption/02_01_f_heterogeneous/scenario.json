@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "02_01",
   "name": "抢占 · 异构集群连续回放",
   "method": "八天连续回放，按开窗相邻两小时的同机活动装入背景。",
@@ -34,6 +34,9 @@
     "LP": 8
   },
   "gpu_arrival_tasks": 5693,
+  "arrival_generation_counts": {
+    "first_observed_hour_hash": 118425
+  },
   "task_duration_sources": {
     "job_median_duration": 5693,
     "observed_presence_span": 112732,
@@ -62,7 +65,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "cd6ae201c1d9bf1d1515e1fe75962550930f0bf92d7875864acfe3cca795715e",
+    "tasks.csv": "2b7bcf7aef0ffe44248bca16c57c6f1ff2a683a0d0602bf73d0972739b800ee7",
     "initial_placement.csv": "df10d2a67344de1e954048b95a4fd8510475e96da7ad81a0d707ca0c0cce179c"
   }
 }

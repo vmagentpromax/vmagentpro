@@ -45,6 +45,7 @@ def compare_case(job):
     background = env.initial_placement
     formal = [task for task in env.tasks
               if task.pod_id not in background and start <= task.submit_time < end]
+    opening_last_arrival = manifest.get("evaluation", {}).get("opening_wave_last_arrival_sec")
     cohorts = {
         "all": formal,
         "cpu_only": [task for task in formal if task.gpu == 0],
@@ -53,7 +54,8 @@ def compare_case(job):
         "hp_gpu": [task for task in formal if task.gpu > 0 and task.priority == "HP"],
         "lp_gpu": [task for task in formal if task.gpu > 0 and task.priority == "LP"],
         "opening_large_gpu": [task for task in formal if task.gpu >= 4 and
-                              task.metadata["arrival_source"] == "benchmark_opening_wave"],
+                              (task.submit_time <= opening_last_arrival if opening_last_arrival is not None
+                               else task.metadata.get("arrival_source") == "benchmark_opening_wave")],
     }
     row = {"scene": manifest["id"], "baseline": preset, "measurement_end_sec": end,
            "end_reason": summary["end_reason"],

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "01_03",
   "name": "碎片整理 · 多步整理",
   "method": "沿用 S3 初态和首轮；每四小时三股错峰复用卡数与到达间隔；F 的十万条 CPU-only 任务作共同背景。",
@@ -39,6 +39,11 @@
     "LP": 76
   },
   "gpu_arrival_tasks": 22720,
+  "arrival_generation_counts": {
+    "benchmark_opening_wave": 160,
+    "benchmark_repeated_wave": 22560,
+    "first_observed_hour_hash": 100000
+  },
   "task_duration_sources": {
     "benchmark_duration_proxy": 160,
     "benchmark_residual_proxy": 293,
@@ -67,7 +72,10 @@
   },
   "sha256": {
     "nodes.csv": "db5a76cb5a400a9e0c6a56058ea3beacb41a3678f8e6ae803916add0e897bf75",
-    "tasks.csv": "ff8496932865297afd984c6b78d419c081e618502997f430ec9334f10030f31f",
+    "tasks.csv": "d459e9a3d8201f3f76802fe0d13a94b0783c68e0ba842fa955dea0a2c8b56920",
     "initial_placement.csv": "c328ab463d7a74d16c7ef5292fa20ae2ed7513b1a8f1e0fb7c66ea0b1e8577b2"
+  },
+  "evaluation": {
+    "opening_wave_last_arrival_sec": 1424.754429
   }
 }

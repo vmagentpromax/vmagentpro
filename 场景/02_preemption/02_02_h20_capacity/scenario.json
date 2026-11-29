@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "02_02",
   "name": "抢占 · 独立 H20 缩池",
   "method": "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。开窗背景留在观测原机，预先冻结放置。",
@@ -33,6 +33,9 @@
     "LP": 95
   },
   "gpu_arrival_tasks": 6543,
+  "arrival_generation_counts": {
+    "first_observed_hour_hash": 119000
+  },
   "task_duration_sources": {
     "pod_model_request_matched_median_execution_span": 6543,
     "presence_remaining_proxy": 318,
@@ -60,7 +63,7 @@
   },
   "sha256": {
     "nodes.csv": "2b96c79e22ef78e43dfacfd25d38425d26de0da54f48b318c0044834812ff5d4",
-    "tasks.csv": "44cb742bbbca55b19ee0ed9f1e33d7e9bbf9648d62f1e26325d5edcfc6ef24ad",
+    "tasks.csv": "b69c1c4bc8bfe25f778a47a8750e688ad302febdc19e6e4bf4645260313b0846",
     "initial_placement.csv": "307a9d8866b2b8b414a46790d5918310bb48158a2d2524302b44223e3f6d23a2"
   }
 }

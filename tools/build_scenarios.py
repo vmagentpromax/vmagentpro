@@ -21,7 +21,7 @@ WINDOW = 8 * DAY
 SEED = 20261129
 NODE_COLUMNS = ("server_id", "cluster_id", "gpu_spec_public", "gpu_count", "cpu_capacity_cores", "asw_id")
 TASK_COLUMNS = ("pod_id", "source_pod_id", "workload_id", "allowed_gpu_types", "gpu_request", "cpu_request_cores",
-                "priority_class", "job_type_public", "submit_time_sec", "service_sec", "arrival_source",
+                "priority_class", "job_type_public", "submit_time_sec", "service_sec", "task_role",
                 "duration_match_status", "migratable", "first_observed_hour", "last_observed_hour",
                 "observed_hours", "right_censored")
 
@@ -49,7 +49,7 @@ def read_nodes(rows):
     return sorted(nodes, key=lambda row: row["server_id"])
 
 
-def normalize(row, submit, arrival_source, duration=None):
+def normalize(row, submit, arrival_generation, duration=None):
     gpu = float(row["gpu_request"])
     return {
         "pod_id": row["pod_id"], "source_pod_id": row.get("source_pod_id") or row["pod_id"],
@@ -59,7 +59,7 @@ def normalize(row, submit, arrival_source, duration=None):
         "priority_class": row.get("priority_class") or "Other", "job_type_public": row.get("job_type_public") or "unknown",
         "submit_time_sec": round(submit, 6),
         "service_sec": float(row["service_sec"]) if duration is None else duration,
-        "arrival_source": arrival_source, "duration_match_status": row.get("duration_match_status") or "unknown",
+        "arrival_generation": arrival_generation, "duration_match_status": row.get("duration_match_status") or "unknown",
         "migratable": row.get("migratable", "true"),
         "first_observed_hour": row.get("first_relative_hour", ""), "last_observed_hour": row.get("last_relative_hour", ""),
         "observed_hours": row.get("seen_hours", ""), "right_censored": row.get("right_boundary_observed", ""),
@@ -192,12 +192,14 @@ def write_scene(out, slug, name, nodes, background, arrivals, placement, selecti
         for model, cap in model_cap.items()
     }
     write_csv(folder / "nodes.csv", NODE_COLUMNS, nodes)
-    write_csv(folder / "tasks.csv", TASK_COLUMNS, tasks)
+    write_csv(folder / "tasks.csv", TASK_COLUMNS,
+              (dict(task, task_role="initial_background" if task["pod_id"] in placed_ids else "formal_arrival")
+               for task in tasks))
     write_csv(folder / "initial_placement.csv", ("pod_id", "server_id"), placement)
     files = {key: filename for key, filename in (("nodes", "nodes.csv"), ("tasks", "tasks.csv"),
                                                  ("initial_placement", "initial_placement.csv"))}
     manifest = {
-        "schema_version": 3, "id": folder.name[:5], "name": name, "method": method,
+        "schema_version": 4, "id": folder.name[:5], "name": name, "method": method,
         "inputs": files, "node_selection": selection, "source_sha256": sources,
         "node_count": len(nodes), "node_models": dict(sorted(Counter(n["gpu_spec_public"] for n in nodes).items())),
         "background_tasks": len(background), "initially_placed_tasks": len(placement), "arrival_tasks": len(arrivals),
@@ -205,6 +207,7 @@ def write_scene(out, slug, name, nodes, background, arrivals, placement, selecti
         "background_gpu_priority_counts": dict(sorted(Counter(task["priority_class"] for task in background
                                                               if task["gpu_request"] > 0).items())),
         "gpu_arrival_tasks": sum(task["gpu_request"] > 0 for task in arrivals),
+        "arrival_generation_counts": dict(sorted(Counter(task["arrival_generation"] for task in arrivals).items())),
         "task_duration_sources": dict(sorted(Counter(task["duration_match_status"] for task in tasks).items())),
         "offered_load_ratio": ratios, "offered_gpu_ratio_by_model": per_model,
         "run": {"clock": "fast", "queue_policy": "backfill", "measurement_start_seconds": 0,
@@ -213,6 +216,14 @@ def write_scene(out, slug, name, nodes, background, arrivals, placement, selecti
                 "policy": "first_fit", "migration": "none", "migration_max_total_moves": 80, **options},
         "sha256": {name: sha(folder / name) for name in files.values()},
     }
+    opening_times = [task["submit_time_sec"] for task in arrivals
+                     if task["arrival_generation"] == "benchmark_opening_wave"]
+    if opening_times:
+        last_arrival = max(opening_times)
+        if any(task["gpu_request"] > 0 and task["submit_time_sec"] <= last_arrival
+               and task["arrival_generation"] != "benchmark_opening_wave" for task in arrivals):
+            raise ValueError(f"Opening GPU arrivals overlap later waves in {slug}")
+        manifest["evaluation"] = {"opening_wave_last_arrival_sec": last_arrival}
     with (folder / "scenario.json").open("w", encoding="utf-8", newline="\n") as handle:
         json.dump(manifest, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
@@ -349,7 +360,7 @@ def fragmentation(out, archive, f, h20, db, raw):
                     task = rng.choice(templates[float(row["gpu_request"])])
                     submit = wave * 4 * HOUR + stream * 120 + row["arrival_time_sec"]
                     later.append(dict(task, pod_id=f"wave{wave:02d}-{stream}-{index:03d}",
-                                      submit_time_sec=round(submit, 6), arrival_source="benchmark_repeated_wave"))
+                                      submit_time_sec=round(submit, 6), arrival_generation="benchmark_repeated_wave"))
         warm_ids = {row["pod_id"] for row in warm + first}
         background = [row for row in cpu if row["pod_id"] not in warm_ids]
         write_scene(out, f"01_defragmentation/01_{i:02d}_{slug}", "碎片整理 · " + name, nodes, warm,
@@ -390,7 +401,7 @@ def mix_templates(slots, pool, resource, total, label):
         else:
             template = a
         chosen.append(dict(template, pod_id=slot["pod_id"], submit_time_sec=slot["submit_time_sec"],
-                           arrival_source="fixed_trace_hour_slot_template", workload_id=""))
+                           arrival_generation="fixed_trace_hour_slot_template", workload_id=""))
     return chosen
 
 

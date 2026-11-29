@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "id": "02_04",
   "name": "抢占 · HP 周期突发",
   "method": "每6小时的前30分钟集中释放 HP，开窗背景只纳入剩余时长至多一天的 GPU 边界任务。CPU 提供负载校准约76%。",
@@ -36,6 +36,10 @@
     "HP": 11
   },
   "gpu_arrival_tasks": 20161,
+  "arrival_generation_counts": {
+    "archived_hp_burst": 20161,
+    "fixed_trace_hour_slot_template": 98839
+  },
   "task_duration_sources": {
     "job_median_duration": 20161,
     "observed_presence_span": 98839,
@@ -64,7 +68,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "0ea0a9f89bc1987ee5a7c24a74c38f10c8e1ae07b344f91ea8a0f7ff1f6c53a6",
+    "tasks.csv": "8560679d186dfd3a50b6ea5a8597c35ea9e6f28f3d13b45f6af874645fab9bc2",
     "initial_placement.csv": "77a80df8cd7128b897fc2ba6ff2e30c5af2cd999773ad2b07d589882f92afca3"
   }
 }
