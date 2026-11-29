@@ -34,7 +34,7 @@ class DashboardTests(unittest.TestCase):
     def request(self, path, data=None):
         request = Request(self.url+path, data=json.dumps(data).encode() if data is not None else None,
                           headers={"Content-Type": "application/json"} if data is not None else {})
-        with urlopen(request, timeout=3) as response:
+        with urlopen(request, timeout=20) as response:
             return response.read()
 
     def get_json(self, path, data=None):
@@ -63,19 +63,9 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(demo["available"], demo["missing_files"])
         self.assertEqual("spotgpu", demo["run"]["policy"])
         selection = self.get_json("/api/builtin", {"dataset": "02_01"})
-        self.assertEqual((20, 9628), (selection["node_count"], selection["task_count"]))
-        config = dict(selection["config"])
-        config.update(nodes_upload_id=selection["nodes_upload_id"],
-                      tasks_upload_id=selection["tasks_upload_id"])
-        run = self.get_json("/api/run", config)
-        final = self.wait_finished()
-        self.assertEqual("completed", final["status"])
-        self.assertEqual(9628, final["summary"]["completed"])
-        self.assertEqual(0, final["summary"]["rejected"])
-        self.assertGreater(final["summary"]["preemptions"], 0)
-        self.assertGreater(final["summary"]["reserved_gpu_ratio"], 0.)
-        event_csv = self.request("/api/download/{}/events.csv".format(run["run_id"])).decode("utf-8-sig")
-        self.assertIn("preempt", {row["event"] for row in csv.DictReader(io.StringIO(event_csv))})
+        self.assertEqual((30, 119495), (selection["node_count"], selection["task_count"]))
+        self.assertEqual(3600, selection["config"]["measurement_start_seconds"])
+        self.assertEqual(8 * 24 * 3600, selection["config"]["measurement_seconds"])
 
     def test_unknown_builtin_dataset_is_rejected(self):
         with self.assertRaises(HTTPError) as error:
@@ -83,10 +73,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 400)
 
     def test_nonzero_measurement_start_excludes_warmup(self):
-        self.get_json("/api/run", {"clock": "fast", "measurement_start_seconds": 3624,
-                                  "measurement_seconds": 96})
+        node = "server_id,cluster_id,gpu_spec_public,gpu_count,cpu_capacity_cores\nn,c,H20,8,192\n"
+        task = "pod_id,gpu_request,cpu_request_cores,submit_time_sec,service_sec\np,0,1,26,10\n"
+        nodes = self.get_json("/api/upload", {"kind": "nodes", "filename": "nodes.csv", "content": node})
+        tasks = self.get_json("/api/upload", {"kind": "tasks", "filename": "tasks.csv", "content": task})
+        self.get_json("/api/run", {"clock": "fast", "measurement_start_seconds": 24,
+                                  "measurement_seconds": 96, "nodes_upload_id": nodes["upload_id"],
+                                  "tasks_upload_id": tasks["upload_id"]})
         final = self.wait_finished()
-        self.assertEqual(final["summary"]["measurement_window_sec"], [3624., 3720.])
+        self.assertEqual(final["summary"]["measurement_window_sec"], [24., 120.])
         self.assertEqual(final["summary"]["measurement_denominator_sec"], 96.)
 
     def test_upload_validation_run_download_and_cancel(self):
@@ -100,7 +95,7 @@ class DashboardTests(unittest.TestCase):
         writer.writerows([{**row, "submit_time_sec": 1, "service_sec": 2} for row in rows])
         tasks = self.get_json("/api/upload", {"kind": "tasks", "filename": DEFAULT_TASKS.name,
                               "content": buffer.getvalue()})
-        self.assertEqual(nodes["record_count"], 20)
+        self.assertEqual(nodes["record_count"], 30)
         self.assertEqual(tasks["record_count"], 5)
         duplicate = rows[:1]*2
         with self.assertRaises(HTTPError) as error:

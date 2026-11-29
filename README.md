@@ -18,7 +18,7 @@ python -m vmagent.gpu.run --scene 02_01
 
 不需要 numpy / pandas / torch / gym / TensorFlow；推荐 Python 3.11，最低 3.8。
 
-当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，共 7 组。选机、预热、时间重建及对照命令见[场景索引](场景/00_场景索引.md)。
+当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，共 12 组，每组约 12 万条正式到达。选机、预热、时间重建及对照命令见[场景索引](场景/00_场景索引.md)。
 
 ## 输入与输出
 
@@ -45,6 +45,7 @@ python -m vmagent.gpu.run --scene 02_01
 
 ```powershell
 python -m unittest discover -s tests -q
+python tools/evaluate_scenarios.py --only 01_03 02_04 03_04 --workers 2
 python tools/verify_metric_formulas.py     # 47 项：把文档里的公式当断言跑
 python tools/check_referenced_paths.py --quiet
 python tools/check_doc_line_references.py --quiet   # 文档行号引用是否还有效

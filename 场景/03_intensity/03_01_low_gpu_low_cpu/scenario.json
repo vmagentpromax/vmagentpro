@@ -1,57 +1,58 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "03_01",
   "name": "强度 · 低 GPU / 低 CPU",
-  "method": "逐小时从 GPU Pod 与 CPU-only Pod 中等量选取，按所需强度排序。",
+  "method": "固定 F 的到达时刻、每小时任务数和机型。按完整任务模板的资源工作量混合出四个容量档。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
     "initial_placement": "initial_placement.csv"
   },
-  "node_selection": {
-    "snapshot_candidates": 1186,
-    "stable_candidates": 1178,
-    "snapshot": "109/00",
-    "verified_first_hour": "108/23",
-    "verified_last_hour": "111/23",
-    "verified_hours": 73,
-    "cluster_id": "1f28e063c4e5e1bc48ff55269617dd2f",
-    "order": "ascending SHA256('42:' + server_id), then server_id, without replacement",
-    "warmup_candidate_pods": 1066,
-    "eligible_source_arrival_pods": 12725
+  "node_selection": "沿用 F 的30台：day109/00 同一异构 ASW，从长周期与回放窗口内规格稳定的节点中，按八天 Pod 观测数分别取20台 XPU-A 和10台 H20；每台8卡192核。",
+  "source_sha256": {
+    "P0_real_F8d": {
+      "nodes.csv": "6ee470ae7c3ae92efc3e6fe3f607a91239e4ca7141e2da7681adac3ee969f4bc",
+      "tasks.csv": "fe6f0c0fc806e8bc7eec679ec6f3cb21d1a33f7842f367387434046a072027bc"
+    }
   },
-  "node_count": 20,
-  "warmup_tasks": 80,
-  "arrival_tasks": 9507,
-  "gpu_arrival_tasks": 634,
-  "probe_pod_id": null,
-  "warmup_pods_per_occupied_node": 8,
+  "node_count": 30,
+  "node_models": {
+    "H20": 10,
+    "XPU-A": 20
+  },
+  "warmup_tasks": 1070,
+  "initially_placed_tasks": 917,
+  "arrival_tasks": 118425,
+  "gpu_arrival_tasks": 5693,
   "task_duration_sources": {
-    "job_median_duration": 37,
-    "observed_presence_span": 8873,
-    "presence_remaining": 80,
-    "single_matching_span": 597
+    "job_median_duration": 5693,
+    "observed_presence_span": 112732,
+    "presence_remaining": 1070
   },
-  "presence_proxy_right_censored_tasks": 13,
   "offered_load_ratio": {
-    "gpu": 0.1812397441655051,
-    "cpu": 0.09581433965114373
+    "gpu": 0.7810265968563127,
+    "cpu": 0.8000225853180797
+  },
+  "offered_gpu_ratio_by_model": {
+    "XPU-A": 0.7800016756784488,
+    "H20": 0.7830764392120406
   },
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
     "measurement_start_seconds": 3600,
-    "measurement_seconds": 216000,
-    "max_sim_time": 7776000,
+    "measurement_seconds": 691200,
+    "max_sim_time": 7779600,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
     "policy": "first_fit",
-    "migration": "none"
+    "migration": "none",
+    "migration_max_total_moves": 80
   },
   "sha256": {
-    "nodes.csv": "e8fdd53c8953530f8cd210745f5ba429a6c9f2479eb3cc7015af3a19cf9afb1a",
-    "tasks.csv": "bc2ce86a851139360d22d8339768f3f69d748c2316d4be2b6906b0721a50d50d",
-    "initial_placement.csv": "63ea3f19a5b6de435edc881cc4e0bc0c0aa9b809843bd5db1f4d675dc54a5dde"
+    "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
+    "tasks.csv": "ebacbf43a5e5c0d3fcefd205d0c0a4518d9599458fe5257247d3f321d68f3e1e",
+    "initial_placement.csv": "226098ec3f5014ff5435204bfbc7e9fd53ec7309df0107f30de145422a794543"
   }
 }

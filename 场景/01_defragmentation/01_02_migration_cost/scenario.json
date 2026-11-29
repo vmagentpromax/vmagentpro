@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "id": "01_02",
+  "name": "碎片整理 · 不同迁移成本",
+  "method": "沿用 S2 初态和首轮；每四小时三股错峰复用卡数与到达间隔；F 的十万条 CPU-only 任务作共同背景。",
+  "inputs": {
+    "nodes": "nodes.csv",
+    "tasks": "tasks.csv",
+    "initial_placement": "initial_placement.csv"
+  },
+  "node_selection": "继承 S1–S4 的 day0/00 库存样本：同集群 H20、8卡192核的100台真实服务器，旧基准以固定种子20261108无放回选取；沿用原库存与布局 ID。",
+  "source_sha256": {
+    "S2_selected": {
+      "servers": "63a79e76c504d3ecbbadfc3316e8879b2504aadab4b068ca73af771595e79c6b",
+      "initial_pods": "d5d43cb52a0db1262b3d64efc8b0bacb43e618726b6d274216e6f6ddd4b7e312",
+      "arrivals": "a421a3b22e3b5806ad478270319ce5d2783fa0de8da1f8abc0c9b244dbf270be"
+    },
+    "P0_real_F8d": {
+      "nodes.csv": "6ee470ae7c3ae92efc3e6fe3f607a91239e4ca7141e2da7681adac3ee969f4bc",
+      "tasks.csv": "fe6f0c0fc806e8bc7eec679ec6f3cb21d1a33f7842f367387434046a072027bc"
+    },
+    "P7_real_H20_15d": {
+      "nodes.csv": "0718fd5e5a92388ca5b41581a95a18c036546bfb31cb344954dab8daca6cb667",
+      "tasks.csv": "2cc68641a0ca800347b8a267a7c79d1109ba3eec77ddc2df7ad99a26694ebb7e"
+    }
+  },
+  "node_count": 100,
+  "node_models": {
+    "H20": 100
+  },
+  "warmup_tasks": 293,
+  "initially_placed_tasks": 293,
+  "arrival_tasks": 122720,
+  "gpu_arrival_tasks": 22720,
+  "task_duration_sources": {
+    "benchmark_duration_proxy": 160,
+    "benchmark_residual_proxy": 293,
+    "observed_presence_span": 100000,
+    "pod_model_request_matched_median_execution_span": 22560
+  },
+  "offered_load_ratio": {
+    "gpu": 0.31244798590403916,
+    "cpu": 0.27999167387470986
+  },
+  "offered_gpu_ratio_by_model": {
+    "H20": 0.31244798590403916
+  },
+  "run": {
+    "clock": "fast",
+    "queue_policy": "backfill",
+    "measurement_start_seconds": 3600,
+    "measurement_seconds": 691200,
+    "max_sim_time": 7779600,
+    "cpu_background_fraction": 0,
+    "checkpoint_interval": 3600,
+    "seed": 42,
+    "policy": "first_fit",
+    "migration": "cheap_multi",
+    "migration_max_total_moves": 80
+  },
+  "sha256": {
+    "nodes.csv": "db5a76cb5a400a9e0c6a56058ea3beacb41a3678f8e6ae803916add0e897bf75",
+    "tasks.csv": "d8d139ffaea24e76dd1c93081aa65d4742f31a02e7ba46cfae14374ecc01a1da",
+    "initial_placement.csv": "88af8cfc13bae564a6631c84e0cb04492a31cf3be4895278360757385c3175dc"
+  }
+}

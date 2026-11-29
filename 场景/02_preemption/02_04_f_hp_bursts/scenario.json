@@ -1,0 +1,61 @@
+{
+  "schema_version": 2,
+  "id": "02_04",
+  "name": "抢占 · F 的 HP 周期突发",
+  "method": "保留 P2 前8天的 GPU 到达与时长，每6小时的前30分钟集中释放 HP；预热只载入 F 中剩余时长至多一天的 GPU 边界任务，CPU 背景校准约76%。",
+  "inputs": {
+    "nodes": "nodes.csv",
+    "tasks": "tasks.csv",
+    "initial_placement": "initial_placement.csv"
+  },
+  "node_selection": "沿用 F 的30台：day109/00 同一异构 ASW，从长周期与回放窗口内规格稳定的节点中，按八天 Pod 观测数分别取20台 XPU-A 和10台 H20；每台8卡192核。",
+  "source_sha256": {
+    "P0_real_F8d": {
+      "nodes.csv": "6ee470ae7c3ae92efc3e6fe3f607a91239e4ca7141e2da7681adac3ee969f4bc",
+      "tasks.csv": "fe6f0c0fc806e8bc7eec679ec6f3cb21d1a33f7842f367387434046a072027bc"
+    },
+    "P2_burst": {
+      "tasks.csv": "13fad13f7c42aa38ca5c8c84925fb9013b948d4ec4cbcc15d2e294b07409d66c"
+    }
+  },
+  "node_count": 30,
+  "node_models": {
+    "H20": 10,
+    "XPU-A": 20
+  },
+  "warmup_tasks": 11,
+  "initially_placed_tasks": 11,
+  "arrival_tasks": 119000,
+  "gpu_arrival_tasks": 20161,
+  "task_duration_sources": {
+    "job_median_duration": 20161,
+    "observed_presence_span": 98839,
+    "presence_remaining": 11
+  },
+  "offered_load_ratio": {
+    "gpu": 1.031039171196476,
+    "cpu": 0.7600059572019794
+  },
+  "offered_gpu_ratio_by_model": {
+    "XPU-A": 1.028694029700521,
+    "H20": 1.0357294541883861
+  },
+  "run": {
+    "clock": "fast",
+    "queue_policy": "backfill",
+    "measurement_start_seconds": 3600,
+    "measurement_seconds": 691200,
+    "max_sim_time": 7779600,
+    "cpu_background_fraction": 0,
+    "checkpoint_interval": 3600,
+    "seed": 42,
+    "policy": "spotgpu",
+    "migration": "none",
+    "migration_max_total_moves": 80
+  },
+  "sha256": {
+    "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
+    "tasks.csv": "da81eeb6c1e77bd93df9995d9dedfa6f794ea37328e97f787b6f70b753868ddd",
+    "initial_placement.csv": "18a3f86066c58a901415a190df15dd4541b0dfa00ee2c24a031754ab683e16ae"
+  }
+}
