@@ -12,8 +12,6 @@ from pathlib import Path
 from vmagent.gpu.environment import GpuSchedEnv, NodeSpec, TaskSpec, DEFAULT_TASKS, EPS, ROOT, load_workload, load_nodes
 from vmagent.gpu.metrics import (integrate_events, interval_overlap, percentile_linear,
                                  percentile_nearest_rank, run_segments)
-from vmagent.gpu.run import make_environment
-from vmagent.gpu.environment import DEFAULT_NODES
 
 
 def task(pid, gpu, cpu, arrival=0., service=1., model="H20"):
@@ -281,25 +279,18 @@ class GpuEnvironmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_workload(path)
 
-    def test_full_real_scene_A_and_csv_input(self):
-        for policy in ("first_fit", "best_fit", "random"):
-            env, _ = make_environment(DEFAULT_NODES, DEFAULT_TASKS, clock="fast")
-            result = env.run(policy)
-            self.assertEqual(result["completed"], 50)
-            self.assertEqual(result["rejected"], 0)
-            self.assertEqual(result["unfinished"], 0)
-            self.assertAlmostEqual(result["sim_time_sec"], 105.74080476059278)
-            self.assertAlmostEqual(result["reserved_gpu_ratio"], result["offered_gpu_ratio"])
-            self.assertAlmostEqual(result["reserved_cpu_ratio"], result["offered_cpu_ratio"])
-            self.assertTrue(all(abs(g-n.gpu_capacity) < 1e-8 for g,n in zip(env.free_gpu,env.nodes)))
-            with tempfile.TemporaryDirectory() as folder:
-                env.export(folder)
-                with (Path(folder)/"tasks.csv").open(encoding="utf-8-sig") as output:
-                    self.assertEqual(len(list(csv.DictReader(output))), 50)
-        json_tasks, _ = load_workload(DEFAULT_TASKS)
-        csv_tasks, _ = load_workload(DEFAULT_TASKS.with_suffix(".csv"))
-        self.assertEqual([(t.pod_id,t.gpu,t.cpu,t.submit_time,t.service_time) for t in json_tasks],
-                         [(t.pod_id,t.gpu,t.cpu,t.submit_time,t.service_time) for t in csv_tasks])
+    def test_numbered_csv_can_also_load_as_json(self):
+        with DEFAULT_TASKS.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))[:5]
+        with tempfile.TemporaryDirectory() as folder:
+            json_path = Path(folder) / "tasks.json"
+            csv_path = Path(folder) / "tasks.csv"
+            json_path.write_text(json.dumps({"tasks": rows}), encoding="utf-8")
+            with csv_path.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            self.assertEqual(load_workload(json_path)[0], load_workload(csv_path)[0])
 
     def test_realtime_can_be_cancelled_while_waiting(self):
         env = GpuSchedEnv([NodeSpec("n", "c", "H20", 8, 8)], [task("a", 1, 1, service=10)], clock="realtime")

@@ -55,6 +55,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+
 try:
     import pandas as pd
 except ImportError:
@@ -177,7 +179,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path,
-                        default=REPO/"场景/03_碎片整理与十场景/三指标数据评测工作文件_20261108/01_场景数据与构建/candidates")
+                        default=LEGACY_SCENARIOS / "03_碎片整理与十场景/三指标数据评测工作文件_20261108/01_场景数据与构建/candidates")
     parser.add_argument("--instance", type=Path, action="append", default=None,
                         help="a specific S directory, repeatable")
     parser.add_argument("--all", action="store_true", help="convert every S directory of every candidate")

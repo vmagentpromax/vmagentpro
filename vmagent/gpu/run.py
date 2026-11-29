@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, GpuSchedEnv, load_initial_placement, load_nodes, load_workload
+from .scenarios import DEFAULT_SCENE_ID, scenarios
 from .spotgpu import CPU_AWARE_MODES, VARIANTS as SPOTGPU_VARIANTS, VICTIM_PREFIXES, VICTIM_SELECTIONS
 
 
@@ -38,29 +39,29 @@ def make_environment(nodes_path, tasks_path, initial_placement=None, **options):
 
 
 def main():
+    catalog = scenarios()
     parser = argparse.ArgumentParser(description="Timed H20/CPU resource scheduling")
-    parser.add_argument("--nodes", type=Path, default=DEFAULT_NODES)
-    parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
+    parser.add_argument("--scene", choices=list(catalog), help=f"numbered scenario (default {DEFAULT_SCENE_ID})")
+    parser.add_argument("--nodes", type=Path)
+    parser.add_argument("--tasks", type=Path)
     parser.add_argument("--initial-placement", type=Path, default=None,
                         help="CSV/JSON of {pod_id, server_id} already running at t=0; the policy "
                              "does not get to re-place these, which is what makes the "
                              "defragmentation benchmark's starting state survive")
-    parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"], default="first_fit")
-    parser.add_argument("--clock", choices=["realtime", "fast"], default="realtime")
+    parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"])
+    parser.add_argument("--clock", choices=["realtime", "fast"])
     parser.add_argument("--speed", type=float, default=1., help="realtime simulated seconds per wall-clock second")
-    parser.add_argument("--queue-policy", choices=["backfill", "fcfs"], default="backfill")
+    parser.add_argument("--queue-policy", choices=["backfill", "fcfs"])
     parser.add_argument("--measurement-seconds", type=float,
                         help="measurement window length, starting at --measurement-start-seconds")
-    parser.add_argument("--measurement-start-seconds", type=float, default=0.,
-                        help="measurement window start; scenes whose pods arrive late (for example the "
-                             "SpotGPU demo at ~87,000 s) need a nonzero start or every ratio reads 0%")
-    parser.add_argument("--max-sim-time", type=float, default=600.)
-    parser.add_argument("--cpu-background-fraction", type=float, default=0.)
-    parser.add_argument("--checkpoint-interval", type=float, default=3600.,
+    parser.add_argument("--measurement-start-seconds", type=float, help="measurement window start")
+    parser.add_argument("--max-sim-time", type=float)
+    parser.add_argument("--cpu-background-fraction", type=float)
+    parser.add_argument("--checkpoint-interval", type=float,
                         help="SpotGPU checkpoint interval in simulated seconds (default 3600)")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int)
     parser.add_argument("--migration", choices=["none", "one_move", "cheap_multi", "first_multi"],
-                        default="none", help="reactive defragmentation mode (default off)")
+                        help="reactive defragmentation mode")
     parser.add_argument("--migration-max-plan-moves", type=int, default=6)
     parser.add_argument("--migration-max-total-moves", type=int, default=80)
     parser.add_argument("--migration-base-sec", type=float, default=20.)
@@ -89,8 +90,28 @@ def main():
                         help="add CPU leftover to the packing term; 'none' is the paper")
     parser.add_argument("--no-spotgpu-preemption", action="store_false", dest="spotgpu_preemption",
                         default=None, help="keep SpotGPU's placement ranking but never evict")
-    parser.add_argument("--output", type=Path, default=ROOT/"outputs/gpu/latest")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    explicit_inputs = any((args.nodes, args.tasks, args.initial_placement))
+    if args.scene and explicit_inputs:
+        parser.error("--scene cannot be combined with explicit input files")
+    scene_id = args.scene or (None if explicit_inputs else DEFAULT_SCENE_ID)
+    preset = {}
+    if scene_id:
+        if scene_id not in catalog:
+            parser.error(f"Scenario {scene_id} is missing")
+        entry = catalog[scene_id]
+        args.nodes, args.tasks, args.initial_placement = (entry[key] for key in ("nodes", "tasks", "initial_placement"))
+        preset = entry["run"]
+    args.nodes = args.nodes or DEFAULT_NODES
+    args.tasks = args.tasks or DEFAULT_TASKS
+    args.output = args.output or ROOT / "outputs/gpu" / (scene_id or "latest")
+    defaults = {"policy": "first_fit", "clock": "realtime", "queue_policy": "backfill",
+                "measurement_start_seconds": 0., "measurement_seconds": None, "max_sim_time": 600.,
+                "cpu_background_fraction": 0., "checkpoint_interval": 3600., "seed": 42, "migration": "none"}
+    for key, value in defaults.items():
+        if getattr(args, key) is None:
+            setattr(args, key, preset.get(key, value))
     spotgpu = dict(SPOTGPU_VARIANTS[args.spotgpu_variant]) if args.spotgpu_variant else {}
     for key, value in [("victim_selection", args.spotgpu_victim_selection),
                        ("victim_prefix", args.spotgpu_victim_prefix),
@@ -126,9 +147,9 @@ def main():
             with env.lock:
                 env._finish("cancelled")
         summary = env.export(args.output)
-        manifest = {"nodes": str(args.nodes.resolve()), "tasks": str(args.tasks.resolve()),
+        manifest = {"scene_id": scene_id, "nodes": str(args.nodes.resolve()), "tasks": str(args.tasks.resolve()),
                     "initial_placement": str(args.initial_placement.resolve()) if args.initial_placement else None,
-                    "policy": args.policy, "queue_policy": args.queue_policy,
+                    "policy": args.policy, "queue_policy": args.queue_policy, "options": options,
                     "workload_metadata": metadata, "seed": args.seed,
                     "environment": environment_stamp()}
         (args.output/"run_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

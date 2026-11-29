@@ -16,3 +16,7 @@ docs/server_selection/request_load_scenes/fixed20_observations.parquet filter=lf
 # which is a number the project tracks on purpose.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Scenario manifests record SHA-256 of the generated CSV bytes.
+场景/**/*.csv text eol=lf
+场景/**/scenario.json text eol=lf

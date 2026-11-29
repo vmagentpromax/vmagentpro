@@ -8,7 +8,7 @@ const statusNames = {idle:"尚未运行", starting:"正在准备", running:"运�
 const statusTone = {idle:"neutral", starting:"info", running:"active", stopping:"warn", completed:"success", cancelled:"warn", failed:"danger"};
 const taskNames = {not_arrived:"尚未到达", waiting:"等待中", running:"运行中", completed:"已完成", rejected:"永久不可满足"};
 const taskTone = {not_arrived:"neutral", waiting:"warn", running:"active", completed:"success", rejected:"danger"};
-const eventNames = {reset:"初始化", arrival:"任务到达", start:"开始运行", complete:"完成释放", reject:"拒绝", drained:"全部处理结束", cancelled:"停止", max_sim_time:"达到时间上限", blocked:"无法继续", preempt:"抢占驱逐"};
+const eventNames = {reset:"初始化", arrival:"任务到达", start:"开始运行", complete:"完成释放", reject:"拒绝", drained:"全部处理结束", cancelled:"停止", max_sim_time:"达到时间上限", blocked:"无法继续", preempt:"抢占驱逐", migration_start:"开始迁移", migration_complete:"完成迁移"};
 const eventTone = {reset:"neutral", arrival:"info", start:"active", complete:"success", reject:"danger", drained:"success", cancelled:"warn", max_sim_time:"warn", blocked:"warn", preempt:"danger"};
 const durationNames = {
   job_median_duration: "执行汇总中位数",
@@ -24,7 +24,7 @@ let nodesUpload = null, tasksUpload = null, lastState = null, busy = false;
 // Keys the /api/builtin response uses to fill the form, mapped to element ids.
 const configFields = {policy: "policy", clock: "clock", queue_policy: "queue-policy", seed: "seed",
   measurement_start_seconds: "measurement-start", measurement_seconds: "measurement",
-  max_sim_time: "max-time", cpu_background_fraction: "background", checkpoint_interval: "checkpoint-interval"};
+  max_sim_time: "max-time", cpu_background_fraction: "background", checkpoint_interval: "checkpoint-interval", migration: "migration"};
 
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
@@ -111,26 +111,6 @@ async function selectDataset(button) {
   }
 }
 
-$("defaults").onclick = () => {
-  nodesUpload = tasksUpload = null;
-  clearDatasetSelection();
-  $("measurement-start").value = 0;
-  $("measurement").value = 120;
-  $("nodes-file").value = $("tasks-file").value = "";
-  $("nodes-source").textContent = "内置 20 台 H20";
-  $("tasks-source").textContent = "内置场景 A，50 个 Pod";
-  message("已选择内置数据（演示测量窗 120 秒；模拟上限保留当前值）。");
-};
-
-$("preset-8d").onclick = () => {
-  $("measurement-start").value = 0;
-  $("measurement").value = 691200;
-  $("max-time").value = 4000000;
-  $("background").value = 0;
-  $("clock").value = "fast";
-  message("已按异构 8 天场景 F 设置参数（测量窗 691200 秒、模拟上限 4,000,000 秒、快速模式），数据未改变。要连数据一起换，点“异构 8 天场景 F 数据”。");
-};
-
 $("run").onclick = async () => {
   busy = true;
   $("run").disabled = true;
@@ -147,7 +127,8 @@ $("run").onclick = async () => {
       measurement_seconds:Number($("measurement").value),
       max_sim_time:Number($("max-time").value),
       cpu_background_fraction:Number($("background").value),
-      checkpoint_interval:Number($("checkpoint-interval").value)
+      checkpoint_interval:Number($("checkpoint-interval").value),
+      migration:$("migration").value
     });
     message("实验已启动。资源状态每 0.5 秒刷新。");
     await poll();
@@ -358,8 +339,11 @@ async function poll() {
   }
 }
 
-api("/api/config").then(c => {
+api("/api/config").then(async c => {
   renderDatasets(c.builtin_datasets);
+  const defaultButton = [...document.querySelectorAll("#builtin-datasets button")].find(
+    button => button.dataset.dataset === c.default_scene_id && !button.disabled);
+  if (defaultButton && !busy && !nodesUpload && !tasksUpload) await selectDataset(defaultButton);
   if (!c.defaults_available) message("内置数据不存在，请分别上传服务器表与任务表。", true);
 }).catch(() => message("无法连接本地服务。", true));
 

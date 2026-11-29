@@ -32,6 +32,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+
 from vmagent.gpu.contract import load_initial_placement, load_nodes, load_workload
 from vmagent.gpu.environment import GpuSchedEnv
 from vmagent.gpu.metrics import percentile_linear
@@ -95,7 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--candidates", type=Path,
-                        default=REPO/"场景/03_碎片整理与十场景/三指标数据评测工作文件_20261108/01_场景数据与构建/candidates")
+                        default=LEGACY_SCENARIOS / "03_碎片整理与十场景/三指标数据评测工作文件_20261108/01_场景数据与构建/candidates")
     parser.add_argument("--converted", type=Path, default=REPO/"outputs/benchmark_csv")
     parser.add_argument("--instance", default=None, help="only this S directory, e.g. S1")
     parser.add_argument("--output", type=Path, default=REPO/"outputs/benchmark_main_engine")

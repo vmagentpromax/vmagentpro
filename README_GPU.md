@@ -1,8 +1,6 @@
 # VMAgent H20 / CPU 调度版：修改步骤与详细使用说明
 
-新增两组连续窗口及预热实验：见 [两个GPU场景跑通说明](场景/05_场景构建与选型/server_selection/two_gpu_scenes/README.md)。支持原20台节点上的 FirstFit / BestFit；网页现可设置非零测量开始时间，并在上传 JSON 时读取其测量窗口。
-
-这版接入了已选的 20 台 H20 服务器和场景 A 的 50 个 Pod，支持按提交时间到达、按 CPU/GPU 需求放置、等待资源、按服务时间完成并释放资源。提供命令行和本地网页两种入口；网页可以上传数据、查看运行过程和下载结果。
+内置场景包括碎片整理、抢占和 GPU/CPU 强度三类。选机依据、统一时间口径和复跑命令见[场景索引](场景/00_场景索引.md)。
 
 ## 1. 本次主要修改了什么
 
@@ -116,69 +114,22 @@ python -m vmagent.gpu.dashboard --port 8766
 
 随后访问 `http://127.0.0.1:8766/`。服务仅监听本机，不需要账号，也不会上传到远程平台。
 
-### 3.2 先用内置数据运行一次
+### 3.2 运行内置场景
 
-1. 左侧点击“使用内置场景 A 数据（20 台 H20 · 50 个 Pod）”。
-2. 保留 First Fit、真实时间节奏、允许后续可放任务先运行。
-3. 使用内置场景 A 数据时，按钮会把测量窗口切到 120 秒；模拟时间上限保留默认值 150000 秒，CPU 背景比例 0。若上传自己的 6 小时场景，把测量窗口改为 21600 秒即可。
-4. 点击“开始实验”。
-5. 默认场景的最后一个任务约在 16.23 秒到达，无排队理想完成时刻约 105.74 秒；真实时间模式会有系统计时和调度开销，通常约两分钟。
-6. 等待“已完成 / 总任务”为 `50 / 50`，运行中和等待中都为 0。然后下载运行汇总和任务明细。
+1. 从“选择数据”点击一个编号场景。页面默认选中 03_01。
+2. 页面按清单载入服务器、任务和预热布局，并填入策略、快速时钟和测量窗口。
+3. 点击“开始实验”。运行后下载汇总、任务明细及事件日志。
+4. 做抢占对照时保持 02_01 输入，分别选择 First Fit 和 SpotGPU。做碎片整理对照时，在 01_02 上分别关闭和开启多步迁移。
 
-内置数据实际路径：
-
-```text
-场景/05_场景构建与选型/server_selection/servers_20_H20.csv
-场景/05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/scene_A_50_pods_timed.json
-```
-
-### 3.3 仓库自带的另外两组数据（不用手动选文件）
-
-“选择数据”面板里的按钮由 `vmagent/gpu/dashboard.py` 的 `BUILTIN_DATASETS` 生成，直接读取仓库内的文件，服务启动时会把测量窗、模拟上限、策略、时间模式一并按该场景 README 的复跑命令设好；文件缺失时按钮变灰并在副标题里说明缺哪一个。
-
-| 按钮 | 数据 | 规模 | 用途 |
-|---|---|---|---|
-| SpotGPU 抢占演示数据 | `场景/04_演示场景/spotgpu_demo_20261121/inputs/` | 3 台 XPU-A（24 GPU）· 29 个 Pod | 看 HP 驱逐 LP。策略自动设为 SpotGPU，测量窗自动从 86,400 秒起（这批 Pod 都在 87,000 秒后才到达），几毫秒跑完 |
-| 异构 8 天场景 F 数据 | `场景/02_主场景F/hetero8d_20261101/inputs/` | 30 台 XPU-A+H20（240 GPU）· 119,495 个 Pod | 最接近真实负载的评测场景，导入约 2 秒、单组 25–280 秒 |
-
-“只设 8 天参数（不加载数据）”是纯参数预设，只改测量窗与上限，不动已选数据——上传自己的同规模数据时用得上。
-
-命令行也有对应开关：`--measurement-seconds` 只给长度，起点默认 0；起点非 0 时再加 `--measurement-start-seconds`。
-
-抢占演示的对比做法：先用默认参数跑一次（策略 SpotGPU，事件表出现“抢占驱逐”，汇总里 `preemptions` 为 5），再把策略换成 First Fit 重跑（`preemptions` 为 0，HP 最大等待从 0 秒变成约 8,352 秒）。同一份数据，差别只在要不要抢占。场景构造规则与被否决的两种选法见 `场景/04_演示场景/spotgpu_demo_20261121/README.md`。
-
-新增一组内置数据只需要在 `BUILTIN_DATASETS` 里加一项；`tests/test_spotgpu_demo_scene.py` 会检查每条路径是否还在，避免留下失效按钮。
+编号、各子场景的目的与逐条构造规则见[场景索引](场景/00_场景索引.md)。
 
 ## 4. 数据如何上传 / 导入
 
 你可以直接使用内置数据，也可以在页面上传自己的服务器表和任务表。两份文件分别上传，不能把服务器文件放进任务上传框。
 
-### 4.1 上传当前已准备好的数据
+### 4.1 上传自定义数据
 
-服务器选择：
-
-```text
-场景\05_场景构建与选型\server_selection\servers_20_H20.csv
-```
-
-任务选择 JSON 或对应的 timed CSV，两者都可以：
-
-```text
-场景\05_场景构建与选型\server_selection\real_pod_sequences\scene_A_timing\scene_A_50_pods_timed.json
-场景\05_场景构建与选型\server_selection\real_pod_sequences\scene_A_timing\scene_A_50_pods_timed.csv
-```
-
-操作步骤：
-
-1. 点击“上传服务器表”下面的“选择文件”，选中服务器 CSV。
-2. 等待提示导入成功，并确认显示 20 条记录。
-3. 点击“上传任务表”下面的“选择文件”，选中 timed JSON 或 timed CSV。
-4. 等待显示 50 条记录。
-5. 确认参数，再点击“开始实验”。
-
-单个文件界面限制为 64 MiB（前后端一致），编码为 UTF-8；Excel 导出的“CSV UTF-8”可以使用。原始大型 Parquet 不直接上传到网页，先提取成节点表和带时间字段的任务表——或者直接把它登记成 3.3 节那样的内置数据集。上传文件只保存在本机；原始文件不会被修改。
-
-页面中的上传选择在服务本次启动期间有效。重启服务后，可重新上传同一文件；已保存的运行结果和上传文件仍留在输出目录。页面默认数据按钮会同时恢复节点表和任务表。
+分别上传 UTF-8 服务器表和任务表，支持 CSV 与 JSON，单文件上限 64 MiB。若任务 JSON 带 `measurement_window_sec`，网页会用该区间填充测量窗。CSV 的测量窗口由表单设置。用于内置实验的预热布局随完整的场景选择加载。带自定义初始布局的输入可以在命令行通过 `--initial-placement` 运行。
 
 ### 4.2 自定义服务器 CSV 的必需字段
 
@@ -210,13 +161,7 @@ pod_02,H20,2,8,0.3,12.5
 - `cluster_id` 如存在，必须与所选节点集群一致；任务的原始 `server_id` 作为来源记录，不绑定新实验的目标节点。
 - 其余来源和时长歧义字段可以保留，运行结果会保留 `duration_match_status`。
 
-**不能直接上传 `scene_A_real_H20_pods.csv` 或 B～E 的原始需求清单作为可运行任务表**，因为这些文件没有 `submit_time_sec` 和 `service_sec`。当前只有场景 A 已生成时间；B～E 需先完成执行段匹配和时间构造，再导入同一环境。
-
-### 4.4 当前 A 场景时间的含义
-
-50 个 Pod 的 GPU/CPU 需求来自真实记录，执行时长来自真实执行汇总，统一压缩 36,480 倍。24 个 Pod 有多个执行段，采用较长段作为服务时间代理并明确标记；不能宣称精确还原了对应历史执行实例。
-
-到达时间采用均值 0.3 秒的指数间隔，种子 42，是合成仿真输入。环境直接使用文件中已生成的时间，**不再次缩放或随机生成**。详情见 `场景/05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/README.md`。
+上传前应为每条任务准备 `submit_time_sec` 和 `service_sec`。内置任务的时长来源逐行记在 `duration_match_status` 中。
 
 ## 5. 可视化界面怎么看
 
@@ -267,38 +212,14 @@ pod_02,H20,2,8,0.3,12.5
 
 ## 7. 命令行运行
 
-默认真实时间模式：
-
 ```powershell
-python -m vmagent.gpu.run --policy first_fit --output outputs/gpu/A-first-fit
-```
-
-快速检查场景 A：
-
-```powershell
-python -m vmagent.gpu.run --clock fast --policy best_fit --output outputs/gpu/A-best-fit-fast
-```
-
-指定自己的文件，路径有空格或中文时加引号：
-
-```powershell
-python -m vmagent.gpu.run --nodes "场景\05_场景构建与选型\server_selection\servers_20_H20.csv" --tasks "场景\05_场景构建与选型\server_selection\real_pod_sequences\scene_A_timing\scene_A_50_pods_timed.csv" --clock realtime --policy first_fit --output "outputs/gpu/A-csv"
-```
-
-严格 FCFS：
-
-```powershell
-python -m vmagent.gpu.run --queue-policy fcfs --clock fast --output outputs/gpu/A-fcfs
-```
-
-完整参数：
-
-```powershell
+python -m vmagent.gpu.run --scene 03_01
+python -m vmagent.gpu.run --scene 01_02 --migration none --output outputs/gpu/01_02_no_migration
+python -m vmagent.gpu.run --scene 02_01 --policy first_fit --output outputs/gpu/02_01_first_fit
 python -m vmagent.gpu.run --help
-python -m vmagent.gpu.dashboard --help
 ```
 
-`--speed` 仅用于真实时间模式，默认 1；例如 10 表示 1 秒墙钟推进 10 秒模拟时间，不修改任务输入秒数。比较算法时固定输入文件、节点、种子、时间模式、背景、队列规则与测量窗。网页每次自动使用独立结果目录；命令行重复使用同一个 `--output` 会覆盖该目录中的同名结果文件。
+`--scene` 读取场景清单，共用网页预设。自定义数据使用 `--nodes` 和 `--tasks`，可加 `--initial-placement`。自定义输入建议明确指定测量窗口和模拟上限。重复使用同一 `--output` 会覆盖同名结果文件。比较策略时应固定输入、种子、背景与测量窗。
 
 ## 8. 程序中接入自己的策略
 
@@ -386,29 +307,14 @@ python -m vmagent.gpu.run --policy spotgpu --spotgpu-variant paper_cost ... ^
 `--reserve-destination` / `--release-source-when` / `--no-pause-service` / `--no-block-admission`
 的默认值等于合作者 benchmark 引擎的现行为，逐格核对见 `场景/03_碎片整理与十场景/benchmark_s1s4_20261122/README.md`。
 
-## 9. 已做的验证和预期结果
-
-运行针对新增环境的验证：
+## 9. 场景验证
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -q
+python tools/verify_metric_formulas.py
 ```
 
-覆盖任务等待后才开始计服务时间、CPU 阻塞、型号拒绝、单节点超限、FCFS 与回填差异、同刻先释放、时间上限保留未完成任务、背景只计一次、非法动作、去重与数值校验、真实 A 场景 CSV/JSON、一致释放、真实时间停止和运行结束后的墙钟冻结。另通过实际 HTTP 请求检查网页、静态资源、文件上传校验、内置数据集按钮、运行、结果下载及停止操作。
-
-`tests/test_spotgpu_demo_scene.py` 把抢占演示钉住：同一份 29 任务数据下 SpotGPU 抢占 5 次、HP 最大等待 0 秒，First Fit 抢占 0 次、HP 最大等待 8,000 秒以上；换策略、改 checkpoint 间隔或把演示数据改坏都会立刻失败。`tests/test_gpu_matrix.py` 校验并行策略矩阵与串行逐字段一致。
-
-`test_request_scenes.py` 用到 numpy 和 pandas（只有 `场景/05_场景构建与选型/server_selection/` 的场景构建脚本需要），本机没装时会自动跳过——GPU 引擎与它的其余测试只用标准库。
-
-**指标口径已经收敛，并且收敛的依据是实测。** 仓库里一度有四段代码各自计算"预留 GPU·秒"：引擎的增量账本、`场景/05_场景构建与选型/server_selection/run_request_scenes.py` 的重建、`experiments/preemption_20261107/harness.py` 的区间重建、以及对比工具里的换算。`tools/audit_metric_derivations.py` 在同一批运行上把它们并排跑了一遍，结论是**从 `records[pid]["server_id"]` 反推节点空闲这一种在抢占下会多算**：不抢占时与引擎逐位相同，一旦 SpotGPU 真抢占就多算 10,494.678 GPU·秒（演示场景，+2.5%）和 582,374.015 GPU·秒（场景 F 切片，+0.5%），而且不会报错。原因是抢占会改写 `server_id`，而被驱逐的任务仍留在它重建出的 `running` 集合里。
-
-因此现在统一走事件流：`vmagent/gpu/metrics.py` 提供 `run_segments()`（按 `start` / `complete` / `preempt` 重建每个 Pod 真正占用资源的区间）和 `integrate_events()`（对 `_record` 在每次状态转移时快照下来的账本总量做时间积分）。`tools/audit_metric_derivations.py` 的四张表与 `tests/test_gpu_environment.py`、`tests/test_request_scenes.py` 一起把这件事钉住：这两种原语在有抢占的运行上也与引擎完全一致，而 `run_request_scenes.metrics()` 中确实需要逐节点状态的那一半（AFR、碎片率）现在会在检测到任务换过节点时**直接报错**，而不是给一个看起来正常的数字。
-
-顺带记录一个踩过的坑：`env.gpu_area` 是**测量窗内**的积分，`env.gpu_area_full` 是**整段仿真**的积分，两者在窗口不覆盖全程时能差几个百分点。任何"两边对不上"的结论都要先确认两边的时间跨度一致。
-
-场景 A 的 First Fit、Best Fit、Random 在快速模式下均完成全部 50 个任务、拒绝 0、未完成 0，结束时所有节点资源释放。模拟完成时刻约 105.740805 秒；GPU/CPU 提供负载约 5.7416% / 3.8292%，无等待时资源预留率与此相符。真实时间模式也完成过完整的 50 个 Pod；系统唤醒与调度计算会带来小幅时间差。
-
-这批任务属于双低场景，不是严格 30%/30% 时间平均负载；原清单 30%/30% 指所有请求总和与容量的比例。
+测试覆盖场景输入校验、相同服务器与小时配额、碎片迁移和 HP/LP 抢占。旧基准与复现入口见[场景索引](场景/00_场景索引.md)。
 
 ## 10. 常见问题
 
@@ -466,12 +372,6 @@ tests/test_gpu_matrix.py      并行矩阵与串行结果逐字段一致性
 tests/test_spotgpu_demo_scene.py 抢占演示场景的行为契约
 tests/test_request_scenes.py  场景构建与指标口径（需要 numpy/pandas，缺了就跳过）
 experiments/spotgpu_demo/     演示场景构建脚本
-场景/00_场景索引.md             所有场景数据的总表：是什么、多大、来源、谁在读、怎么重跑
-场景/01_五场景A_E/              两套 A–E 五场景（新全真实 pod 套件 + 旧 GPU-only 套件）
-场景/02_主场景F/hetero8d_20261101/       异构 8 天场景 F 输入、14 组 golden 与观测层
-场景/03_碎片整理与十场景/         合作者的基准归档、十场景抢占存档、跨引擎逐格核对文档
-场景/04_演示场景/spotgpu_demo_20261121/   抢占演示场景输入与说明
-场景/05_场景构建与选型/           20 台 H20 选型证据、场景 A 计时数据、构建脚本
-场景/06_核对记录/               golden 复跑日志（*.log 被忽略，本机留档）
+场景/00_场景索引.md             场景编号、统一输入、来源和复跑方法
 README_GPU.md                本文：修改步骤与详细使用说明
 ```

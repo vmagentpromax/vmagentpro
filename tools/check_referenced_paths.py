@@ -27,6 +27,10 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+
 NOTES = [REPO.parent / "vmagentpro调研与改进方案", REPO.parent / "vmagentpro准备工作"]
 # Roots that exist today are checked for existence. Roots that the 2026-11-23 move removed
 # are counted as history: the change log and the superseded plans mention `runs/` and
@@ -34,7 +38,7 @@ NOTES = [REPO.parent / "vmagentpro调研与改进方案", REPO.parent / "vmagent
 # red for the wrong reason.
 LIVE = ("场景/", "experiments/", "tools/", "tests/", "vmagent/")
 REMOVED = ("runs/", "docs/", "benchmark任务/", "基准表/")
-SKIP_DIR = re.compile(r"(\.git|__pycache__|node_modules|\.venv)[/\\]")
+SKIP_DIR = re.compile(r"(\.git|__pycache__|node_modules|\.venv|outputs)[/\\]")
 SKIP_FILE = re.compile(r"三指标数据评测工作文件_20261108|"
                        r"(run_manifest|provenance|verification_report|reproducibility_report)\.json$")
 CODE_TOKEN = re.compile(r'"((?:%s)[^"]*)"' % "|".join(re.escape(r) for r in LIVE + REMOVED))
@@ -83,6 +87,12 @@ def main():
                 parts = line.strip().split("/")
                 for i in range(1, len(parts)):
                     deleted.add("/".join(parts[:i]))
+        # Before the renumbering, reports outside the repo referred to these six
+        # directories. Use the pre-renumbering tree, including its directory names.
+        listing = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "-t", "-z",
+                                  "--name-only", "c1f79dc", "--", "场景"],
+                                 capture_output=True, text=True, encoding="utf-8").stdout
+        deleted.update(listing.split("\0"))
 
     checked = prose = historical = removed = 0
     bad = []
@@ -104,7 +114,8 @@ def main():
         # A path that once existed and was deliberately deleted is history, not a bug:
         # the comparison documents still describe `vmagent/train.py`, and that is correct.
         # A path that never existed anywhere is the thing worth failing on.
-        if token in deleted:
+        if token in deleted or (token.startswith("场景/") and
+                                (LEGACY_SCENARIOS / token.split("/", 1)[1]).exists()):
             historical += 1
             return
         bad.append((path, token, kind))

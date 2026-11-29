@@ -33,21 +33,23 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(REPO / "场景/05_场景构建与选型/server_selection"))
+
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+sys.path.insert(0, str(LEGACY_SCENARIOS / "05_场景构建与选型/server_selection"))
 
 from vmagent.gpu.contract import load_nodes, load_workload
 from vmagent.gpu.environment import GpuSchedEnv
 from vmagent.gpu.metrics import integrate_events, run_segments
 
 SCENES = {
-    "scene_A": (REPO/"场景/05_场景构建与选型/server_selection/servers_20_H20.csv",
-                REPO/"场景/05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/scene_A_50_pods_timed.json",
+    "scene_A": (LEGACY_SCENARIOS / "05_场景构建与选型/server_selection/servers_20_H20.csv",
+                LEGACY_SCENARIOS / "05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/scene_A_50_pods_timed.json",
                 {"measurement_window": [0., 120.], "max_sim_time": 150000.}),
-    "spotgpu_demo": (REPO/"场景/04_演示场景/spotgpu_demo_20261121/inputs/nodes.csv",
-                     REPO/"场景/04_演示场景/spotgpu_demo_20261121/inputs/jobs_spotgpu_demo.csv",
+    "spotgpu_demo": (LEGACY_SCENARIOS / "04_演示场景/spotgpu_demo_20261121/inputs/nodes.csv",
+                     LEGACY_SCENARIOS / "04_演示场景/spotgpu_demo_20261121/inputs/jobs_spotgpu_demo.csv",
                      {"measurement_window": [86400., 129600.], "max_sim_time": 400000.}),
-    "F_slice_8k": (REPO/"场景/02_主场景F/hetero8d_20261101/inputs/nodes.csv",
-                    REPO/"场景/02_主场景F/hetero8d_20261101/inputs/jobs_F.csv",
+    "F_slice_8k": (LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/nodes.csv",
+                    LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/jobs_F.csv",
                     {"measurement_window": [0., 691200.], "max_sim_time": 4000000., "limit": 8000}),
 }
 

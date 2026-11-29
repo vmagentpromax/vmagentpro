@@ -6,7 +6,7 @@ parser is a third of the cost, and the largest single item is constructing 119,4
 dataclass objects, which no input format removes. This tool exists so that conclusion
 is checkable instead of being a claim in a commit message.
 
-    python tools/profile_loader.py                          # scenario F
+    python tools/profile_loader.py                          # default numbered scenario
     python tools/profile_loader.py --tasks path/to/jobs.csv
 
 Read the numbers together with the note printed at the end: the question M5 was
@@ -23,7 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from vmagent.gpu.contract import TaskSpec, number, optional_label, required
+from vmagent.gpu.contract import DEFAULT_TASKS, TaskSpec, number, optional_label, required
 
 
 def timed(label, fn):
@@ -36,7 +36,7 @@ def timed(label, fn):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tasks", type=Path, default=REPO/"场景/02_主场景F/hetero8d_20261101/inputs/jobs_F.csv")
+    parser.add_argument("--tasks", type=Path, default=DEFAULT_TASKS)
     parser.add_argument("--repeat", type=int, default=3)
     args = parser.parse_args()
 

@@ -46,8 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vmagent.gpu.compare import diff_summaries, format_diff
 from vmagent.gpu.run import make_environment
-
-REPO = Path(__file__).resolve().parents[1]
+from tools.legacy_scenarios import LEGACY_SCENARIOS
 
 
 def load_golden(root):
@@ -72,13 +71,13 @@ def load_golden(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", type=Path, default=REPO/"场景/02_主场景F/hetero8d_20261101/metrics/summaries")
-    parser.add_argument("--nodes", type=Path, default=REPO/"场景/02_主场景F/hetero8d_20261101/inputs/nodes.csv")
-    parser.add_argument("--tasks", type=Path, default=REPO/"场景/02_主场景F/hetero8d_20261101/inputs/jobs_F.csv")
+    parser.add_argument("--root", type=Path, default=LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/metrics/summaries")
+    parser.add_argument("--nodes", type=Path, default=LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/nodes.csv")
+    parser.add_argument("--tasks", type=Path, default=LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/jobs_F.csv")
     parser.add_argument("--only", default="", help="keep golden runs whose name contains this")
     parser.add_argument("--rel-tol", type=float, default=1e-12)
     parser.add_argument("--replacement-root", type=Path,
-                        default=REPO/"场景/02_主场景F/hetero8d_20261101/metrics/post_fix_summaries",
+                        default=LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/metrics/post_fix_summaries",
                         help="summaries recorded after the victim-ordering fix, for runs "
                              "whose archive predates the feature being tested")
     parser.add_argument("--record-replacement", action="store_true",
@@ -118,7 +117,7 @@ def main():
         elif residual is not None and not residual:
             status, detail = "FIXED", ("archive predates the feature; all %d fields match "
                                        "the post-fix reference at %s"
-                                       % (len(replacement), path.parent.relative_to(REPO)))
+                                       % (len(replacement), path.parent))
         else:
             status, detail = "DIFF", format_diff(differences)
         print("[%s] %-26s %5.1fs  %s" % (status, name, time.monotonic()-clock, detail),

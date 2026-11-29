@@ -240,11 +240,11 @@ class MetricsMixin:
         spanned, entropies, multi_asw_gpu, group_gpu = {}, [], 0., 0.
         unknown_asw_gpu = 0.
         for workload, placements in groups.items():
-            total = sum(gpu for _, gpu in placements)
-            if total <= EPS:
-                continue
             by_asw = {}
             for asw, gpu in placements:
+                # CPU-only members add no GPU mass to the workload's ASW distribution.
+                if gpu <= 0:
+                    continue
                 if asw:
                     by_asw[asw] = by_asw.get(asw, 0.)+gpu
                 else:

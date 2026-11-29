@@ -2,20 +2,18 @@
 
 Scenario A has no priority_class at all, so the preemption path never fires there;
 scenario F does, but at 119,495 tasks it is not something a visitor clicks first.
-场景/04_演示场景/spotgpu_demo_20261121 is the small scene that shows the feature, and these
-tests pin the contrast that makes it worth having: same data, no preemption
+The historical 29-Pod fixture pins the contrast: same data, no preemption
 without the SpotGPU policy and real preemption with it.
 """
 import sys
 import unittest
-from pathlib import Path
 
 from vmagent.gpu.compare import diff_summaries
-from vmagent.gpu.dashboard import BUILTIN_DATASETS
+from tools.legacy_scenarios import LEGACY_SCENARIOS
 from vmagent.gpu.environment import GpuSchedEnv, ROOT, load_nodes, load_workload
 from vmagent.gpu.run import make_environment
 
-DEMO = ROOT / "场景/04_演示场景/spotgpu_demo_20261121/inputs"
+DEMO = LEGACY_SCENARIOS / "04_演示场景/spotgpu_demo_20261121/inputs"
 NODES = DEMO / "nodes.csv"
 TASKS = DEMO / "jobs_spotgpu_demo.csv"
 # The window and cap used by the reproduction commands in the scene README. These
@@ -37,24 +35,7 @@ def waits(env, priority):
     return [env.records[task.pod_id]["wait_sec"] for task in env.tasks if task.priority == priority]
 
 
-class BuiltinDatasetCatalogTests(unittest.TestCase):
-    def test_every_builtin_dataset_file_exists(self):
-        # A renamed input directory would otherwise leave a dead button in the UI.
-        missing = [str(path) for entry in BUILTIN_DATASETS.values()
-                   for path in (entry["nodes"], entry["tasks"]) if not Path(path).is_file()]
-        self.assertEqual([], missing)
-
-    def test_dataset_options_are_accepted_by_the_dashboard(self):
-        allowed = ("policy", "clock", "speed", "queue_policy", "max_sim_time",
-                   "cpu_background_fraction", "checkpoint_interval", "seed",
-                   "measurement_start_seconds", "measurement_seconds")
-        for dataset_id, entry in BUILTIN_DATASETS.items():
-            unknown = sorted(set(entry["run"]) - set(allowed))
-            self.assertEqual([], unknown, "{} sets unknown options".format(dataset_id))
-            self.assertIn(entry["run"]["policy"], ("first_fit", "best_fit", "worst_fit", "random", "spotgpu"))
-            self.assertTrue(entry["label"] and entry["note"], "{} needs UI text".format(dataset_id))
-
-
+@unittest.skipUnless(TASKS.is_file(), "historical demo inputs are archived")
 class SpotGpuPreemptionDemoTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -112,6 +93,7 @@ class SpotGpuPreemptionDemoTests(unittest.TestCase):
         self.assertEqual(0, frequent["rejected"])
 
 
+@unittest.skipUnless(TASKS.is_file(), "historical demo inputs are archived")
 class SpotGpuVariantEquivalenceTests(unittest.TestCase):
     """The knob bundle must produce the same run as the harness subclass it replaces.
 

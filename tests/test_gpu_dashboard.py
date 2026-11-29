@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import tempfile
+from itertools import islice
 import threading
 import time
 import unittest
@@ -40,12 +41,12 @@ class DashboardTests(unittest.TestCase):
         return json.loads(self.request(path, data))
 
     def wait_finished(self):
-        deadline = time.monotonic()+3
+        deadline = time.monotonic()+25
         while time.monotonic() < deadline:
             state = self.get_json("/api/state")
             if state["status"] not in ("starting", "running", "stopping"):
                 return state
-            time.sleep(.01)
+            time.sleep(.05)
         self.fail("Dashboard experiment did not stop")
 
     def test_page_and_static_resources(self):
@@ -58,22 +59,23 @@ class DashboardTests(unittest.TestCase):
 
     def test_builtin_dataset_needs_no_upload(self):
         catalog = {item["id"]: item for item in self.get_json("/api/config")["builtin_datasets"]}
-        demo = catalog["spotgpu_preemption"]
+        demo = catalog["02_01"]
         self.assertTrue(demo["available"], demo["missing_files"])
         self.assertEqual("spotgpu", demo["run"]["policy"])
-        selection = self.get_json("/api/builtin", {"dataset": "spotgpu_preemption"})
-        self.assertEqual((3, 29), (selection["node_count"], selection["task_count"]))
+        selection = self.get_json("/api/builtin", {"dataset": "02_01"})
+        self.assertEqual((20, 9628), (selection["node_count"], selection["task_count"]))
         config = dict(selection["config"])
         config.update(nodes_upload_id=selection["nodes_upload_id"],
                       tasks_upload_id=selection["tasks_upload_id"])
-        self.get_json("/api/run", config)
+        run = self.get_json("/api/run", config)
         final = self.wait_finished()
         self.assertEqual("completed", final["status"])
-        self.assertEqual(29, final["summary"]["completed"])
+        self.assertEqual(9628, final["summary"]["completed"])
         self.assertEqual(0, final["summary"]["rejected"])
         self.assertGreater(final["summary"]["preemptions"], 0)
         self.assertGreater(final["summary"]["reserved_gpu_ratio"], 0.)
-        self.assertIn("preempt", {event["event"] for event in final["events"]})
+        event_csv = self.request("/api/download/{}/events.csv".format(run["run_id"])).decode("utf-8-sig")
+        self.assertIn("preempt", {row["event"] for row in csv.DictReader(io.StringIO(event_csv))})
 
     def test_unknown_builtin_dataset_is_rejected(self):
         with self.assertRaises(HTTPError) as error:
@@ -81,21 +83,26 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 400)
 
     def test_nonzero_measurement_start_excludes_warmup(self):
-        self.get_json("/api/run", {"clock": "fast", "measurement_start_seconds": 24,
+        self.get_json("/api/run", {"clock": "fast", "measurement_start_seconds": 3624,
                                   "measurement_seconds": 96})
         final = self.wait_finished()
-        self.assertEqual(final["summary"]["measurement_window_sec"], [24., 120.])
+        self.assertEqual(final["summary"]["measurement_window_sec"], [3624., 3720.])
         self.assertEqual(final["summary"]["measurement_denominator_sec"], 96.)
 
     def test_upload_validation_run_download_and_cancel(self):
         nodes = self.get_json("/api/upload", {"kind": "nodes", "filename": DEFAULT_NODES.name,
                               "content": DEFAULT_NODES.read_text(encoding="utf-8-sig")})
-        csv_path = DEFAULT_TASKS.with_suffix(".csv")
-        tasks = self.get_json("/api/upload", {"kind": "tasks", "filename": csv_path.name,
-                              "content": csv_path.read_text(encoding="utf-8-sig")})
+        with DEFAULT_TASKS.open(encoding="utf-8", newline="") as handle:
+            rows = list(islice(csv.DictReader(handle), 5))
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows([{**row, "submit_time_sec": 1, "service_sec": 2} for row in rows])
+        tasks = self.get_json("/api/upload", {"kind": "tasks", "filename": DEFAULT_TASKS.name,
+                              "content": buffer.getvalue()})
         self.assertEqual(nodes["record_count"], 20)
-        self.assertEqual(tasks["record_count"], 50)
-        duplicate = json.loads(DEFAULT_TASKS.read_text(encoding="utf-8"))["tasks"][:1]*2
+        self.assertEqual(tasks["record_count"], 5)
+        duplicate = rows[:1]*2
         with self.assertRaises(HTTPError) as error:
             self.request("/api/upload", {"kind": "tasks", "filename": "duplicate.json", "content": json.dumps(duplicate)})
         self.assertEqual(error.exception.code, 400)
@@ -103,22 +110,22 @@ class DashboardTests(unittest.TestCase):
         config = {"nodes_upload_id": nodes["upload_id"], "tasks_upload_id": tasks["upload_id"], "clock": "fast"}
         run = self.get_json("/api/run", config)
         final = self.wait_finished()
-        self.assertEqual(final["summary"]["completed"], 50)
+        self.assertEqual(final["summary"]["completed"], 5)
         self.assertEqual(final["summary"]["unfinished"], 0)
         self.assertTrue(all(abs(n["free_gpu"]-8) < 1e-8 and abs(n["free_cpu_cores"]-192) < 1e-8 for n in final["nodes"]))
         raw = self.request("/api/download/{}/tasks.csv".format(run["run_id"])).decode("utf-8-sig")
         output = list(csv.DictReader(io.StringIO(raw)))
-        self.assertEqual(len(output), 50)
-        self.assertEqual(len({row["pod_id"] for row in output}), 50)
+        self.assertEqual(len(output), 5)
+        self.assertEqual(len({row["pod_id"] for row in output}), 5)
         self.assertTrue(all(row["status"] == "completed" for row in output))
         with self.assertRaises(HTTPError):
             self.request("/api/download/{}/../summary.json".format(run["run_id"]))
-        self.get_json("/api/run", {"clock": "realtime"})
+        self.get_json("/api/run", {**config, "clock": "realtime"})
         self.get_json("/api/stop", {})
         stopped = self.wait_finished()
         self.assertEqual(stopped["status"], "cancelled")
         self.assertGreater(stopped["summary"]["unfinished"], 0)
-        self.assertEqual(stopped["summary"]["task_count"], 50)
+        self.assertEqual(stopped["summary"]["task_count"], 5)
 
 
 if __name__ == "__main__":

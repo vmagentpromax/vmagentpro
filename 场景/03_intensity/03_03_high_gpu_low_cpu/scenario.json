@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "03_03",
+  "name": "强度 · 高 GPU / 低 CPU",
+  "method": "逐小时从 GPU Pod 与 CPU-only Pod 中等量选取，按所需强度排序。",
+  "inputs": {
+    "nodes": "nodes.csv",
+    "tasks": "tasks.csv",
+    "initial_placement": "initial_placement.csv"
+  },
+  "node_selection": {
+    "snapshot_candidates": 1186,
+    "stable_candidates": 1178,
+    "snapshot": "109/00",
+    "verified_first_hour": "108/23",
+    "verified_last_hour": "111/23",
+    "verified_hours": 73,
+    "cluster_id": "1f28e063c4e5e1bc48ff55269617dd2f",
+    "order": "ascending SHA256('42:' + server_id), then server_id, without replacement",
+    "warmup_candidate_pods": 1066,
+    "eligible_source_arrival_pods": 12725
+  },
+  "node_count": 20,
+  "warmup_tasks": 80,
+  "arrival_tasks": 9507,
+  "gpu_arrival_tasks": 634,
+  "probe_pod_id": null,
+  "warmup_pods_per_occupied_node": 8,
+  "task_duration_sources": {
+    "job_median_duration": 31,
+    "observed_presence_span": 8873,
+    "presence_remaining": 80,
+    "single_matching_span": 603
+  },
+  "presence_proxy_right_censored_tasks": 13,
+  "offered_load_ratio": {
+    "gpu": 0.29097750535634165,
+    "cpu": 0.1452070725252308
+  },
+  "run": {
+    "clock": "fast",
+    "queue_policy": "backfill",
+    "measurement_start_seconds": 3600,
+    "measurement_seconds": 216000,
+    "max_sim_time": 7776000,
+    "cpu_background_fraction": 0,
+    "checkpoint_interval": 3600,
+    "seed": 42,
+    "policy": "first_fit",
+    "migration": "none"
+  },
+  "sha256": {
+    "nodes.csv": "e8fdd53c8953530f8cd210745f5ba429a6c9f2479eb3cc7015af3a19cf9afb1a",
+    "tasks.csv": "5ea86899fe54d5498a759ac33285ea61b8faa9e61a19eb66d1bb7301f1e6ca6f",
+    "initial_placement.csv": "63ea3f19a5b6de435edc881cc4e0bc0c0aa9b809843bd5db1f4d675dc54a5dde"
+  }
+}

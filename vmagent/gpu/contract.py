@@ -20,10 +20,11 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .scenarios import DEFAULT_SCENE_DIR, ROOT
+
 EPS = 1e-9
-ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_NODES = ROOT / "场景/05_场景构建与选型/server_selection/servers_20_H20.csv"
-DEFAULT_TASKS = ROOT / "场景/05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/scene_A_50_pods_timed.json"
+DEFAULT_NODES = DEFAULT_SCENE_DIR / "nodes.csv"
+DEFAULT_TASKS = DEFAULT_SCENE_DIR / "tasks.csv"
 
 
 def number(value, name, positive=False):

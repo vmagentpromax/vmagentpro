@@ -33,6 +33,9 @@ from collections import defaultdict
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from tools.legacy_scenarios import LEGACY_SCENARIOS
 
 # `foo.py:12`, `foo.py:12-30`, and the Chinese-text variant `foo.py 第 12 行` are all
 # written by hand; only the colon forms are machine-checkable without parsing prose.
@@ -135,7 +138,7 @@ def main():
 
     roots = [REPO, REPO.parent/"vmagentpro调研与改进方案"]
     roots = [r for r in (args.root or roots) if r.exists()]
-    sources = index_sources(roots)
+    sources = index_sources(roots if args.root else [*roots, LEGACY_SCENARIOS])
     problems = refs = exempt_total = 0
     per_document = {}
     for document in markdown_files(roots):

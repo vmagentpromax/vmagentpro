@@ -13,7 +13,7 @@
 
 - [README.md](README.md)：英文原版说明
 - [README_GPU.md](README_GPU.md)：GPU/CPU 改造的详细中文说明（字段、网页、命令行、验证）
-- [场景/05_场景构建与选型/server_selection/README.md](场景/05_场景构建与选型/server_selection/README.md)：仓库内置 20 台 H20 与场景数据的来源说明
+- [场景索引](场景/00_场景索引.md)记录当前场景、原始数据和重建方式。
 
 ---
 
@@ -56,10 +56,11 @@ vmagentpro/
 │  ├─ run.py matrix.py compare.py    命令行入口 / 并行策略矩阵 / 容差对比
 │  ├─ dashboard.py static/   本机网页服务与前端
 │  └─ spotgpu.py             SpotGPU 六个开关的登记表与默认值
-├─ 场景/                     所有场景数据，按用途分六类；`00_场景索引.md` 是总表
-│  ├─ 01_五场景A_E/  02_主场景F/  03_碎片整理与十场景/
-│  └─ 04_演示场景/  05_场景构建与选型/（含选点证据与构建脚本）  06_核对记录/
-├─ tools/                    16 个核对与实测脚本（golden、等价性、公式断言、内存实测）
+├─ 场景/                     00_场景索引.md 和三类输入
+│  ├─ 01_defragmentation/     碎片整理
+│  ├─ 02_preemption/          抢占
+│  └─ 03_intensity/           GPU/CPU 强度
+├─ tools/                    场景生成、公式校验与历史复现脚本
 ├─ tests/                    100 项测试
 └─ experiments/              十场景与抢占实验的构建与跑批脚本
 ```
@@ -92,25 +93,16 @@ vmagentpro/
 python -m unittest discover -s tests -p "test_gpu*.py" -v
 ```
 
-本机结果：**15 个测试全部通过**，覆盖到达/等待/完成、CPU 阻塞、型号拒绝、单节点超限、FCFS/回填差异、背景、时间上限、真实场景、网页上传/运行/下载等。
+测试覆盖调度、数据导入、迁移与抢占，以及场景清单一致性。
 
-### 2. 命令行运行内置场景 A
+### 2. 命令行运行内置场景
 
-```bash
-python -m vmagent.gpu.run --clock fast --policy first_fit --output outputs/gpu/A-first-fit
+```powershell
+python -m vmagent.gpu.run --scene 03_01
+python -m vmagent.gpu.run --scene 02_01
 ```
 
-默认使用：
-
-- 节点：`场景/05_场景构建与选型/server_selection/servers_20_H20.csv`（20 台 H20，8 卡/192 核）
-- 任务：`场景/05_场景构建与选型/server_selection/real_pod_sequences/scene_A_timing/scene_A_50_pods_timed.json`（50 个带时间的 Pod）
-- 时钟：`realtime`（命令行默认；上面显式改成 `fast` 便于快速检查）
-
-查看全部参数：
-
-```bash
-python -m vmagent.gpu.run --help
-```
+按编号运行会自动读取预热布局和测量窗。省略编号时默认使用 03_01。
 
 ### 3. 启动网页界面
 
@@ -130,7 +122,7 @@ http://127.0.0.1:8765/
 
 页面支持：
 
-- 使用内置场景 A；
+- 从列表选择编号场景；
 - 分别上传节点 CSV 和任务 CSV/JSON；
 - 设置策略、时钟、队列规则、测量窗口、模拟上限、CPU 背景比例；
 - 查看运行中状态、资源曲线、队列长度、任务明细；
@@ -237,71 +229,9 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 
 ---
 
-## 七、本次接入的五个全真实 Pod 场景
+## 七、场景设计及对照
 
-本次部署把本地场景目录 `vmagent_scenarios_warmup_allpods` 的五套场景接入了本仓库。
-
-### 1. 数据位置
-
-```text
-场景/01_五场景A_E/allpods_20261025/
-├─ prepare_inputs.py          场景转换脚本
-├─ inputs/
-│  ├─ nodes.csv               20 台 H20，8 卡/224 核，共 160 GPU/4,480 核
-│  ├─ jobs_A.csv ... jobs_E.csv
-│  └─ conversion_manifest.json
-└─ outputs/                    本地生成，不提交
-   ├─ A-first_fit/ ... E-first_fit/
-```
-
-源场景说明见该目录下的 `README.md`。这些场景与仓库内置场景 A 不是同一组节点：
-
-- 内置场景 A：cluster `1f28e063...`，20 台 H20，8 卡/192 核，共 3,840 核；
-- 本次五场景：cluster `9089d80...`，20 台 H20，8 卡/224 核，共 4,480 核。
-
-环境从 `nodes.csv` 读取容量，因此 224 核/节点可以正常运行；`README_GPU.md` 里写的 192 核是内置示例的口径。
-
-### 2. 运行参数
-
-以 A 为例：
-
-```bash
-python -m vmagent.gpu.run \
-  --nodes 场景/01_五场景A_E/allpods_20261025/inputs/nodes.csv \
-  --tasks 场景/01_五场景A_E/allpods_20261025/inputs/jobs_A.csv \
-  --clock fast \
-  --policy first_fit \
-  --queue-policy backfill \
-  --measurement-seconds 21600 \
-  --max-sim-time 150000 \
-  --output 场景/01_五场景A_E/allpods_20261025/outputs/A-first_fit
-```
-
-B–E 只需把 `jobs_A.csv` / `A-first_fit` 换成对应场景。
-
-- `--measurement-seconds 21600`：这五个场景的测量窗口都是 6 小时（21,600 秒）；
-- `--max-sim-time 150000`：任务最长完成时刻约 101,760 秒（B 场景），命令行默认 600 秒会截断，必须放大；网页端默认已是 150000 秒。
-- `--clock fast`：功能验证用快速时钟；`realtime` 在 `--speed 1` 下 B 场景约需 28 小时墙钟。
-
-### 3. 本机运行结果
-
-| 场景 | 任务数 | 完成 | 拒绝 | 未完成 | 提供GPU | 提供CPU | 实际GPU预留 | 实际CPU预留 | 结束状态 |
-| ---- | ------ | ---- | ---- | ------ | ------- | ------- | ----------- | ----------- | -------- |
-| A    | 78     | 78   | 0    | 0      | 29.4%   | 31.3%   | 29.4%       | 31.3%       | drained  |
-| B    | 223    | 223  | 0    | 0      | 74.0%   | 53.8%   | 74.0%       | 53.8%       | drained  |
-| C    | 533    | 533  | 0    | 0      | 28.4%   | 41.3%   | 28.4%       | 41.3%       | drained  |
-| D    | 505    | 505  | 0    | 0      | 91.6%   | 89.3%   | 91.6%       | 89.3%       | drained  |
-| E    | 115    | 115  | 0    | 0      | 52.3%   | 44.4%   | 52.3%       | 44.4%       | drained  |
-
-五个场景均正常排空，结束后 20 台节点的 GPU/CPU 全部释放；任务明细全部为 `completed`。所有任务平均等待 0 秒——当前负载下 First Fit 可以立即放置，瞬时队列峰值来自同一时刻到达的预热任务。
-
-### 4. 场景备注
-
-- A、D、E 分别对应“低GPU/低CPU、高GPU/高CPU、中GPU/中CPU”；
-- B、C 受真实数据限制只能近似（B 中/中，C 低/中），原因见场景 README 的“真实数据限制”一节；
-- 场景 C/D 的 CPU-only 任务较多，逐 Pod 仿真会产生较多事件；如果只关心 CPU 压力，也可以在上游把 CPU-only 聚合为逐节点背景。
-
----
+01 使用同样的任务比较紧凑与分散布局，02 用同一到达序列比较 First Fit 和 SpotGPU，03 按 GPU 和 CPU 请求强度交叉形成四档。每组约 9,500 条正式到达。服务器、输入字段、预热与构造公式见[场景索引](场景/00_场景索引.md)。
 
 ## 八、输出文件怎么看
 
@@ -331,8 +261,8 @@ B–E 只需把 `jobs_A.csv` / `A-first_fit` 换成对应场景。
 **No module named vmagent**
 请从仓库根目录运行 `python -m vmagent.gpu.run ...`，不要进入 `vmagent/` 子目录运行。
 
-**命令行默认 600 秒不够**
-这批场景的完成时刻远超 600 秒；命令行用 `--max-sim-time 150000` 或按最长 `submit+service` 设置。网页端默认已改为 150000 秒。
+**自定义输入达到模拟时间上限**
+使用 `--scene` 会加载该场景的时间上限。用 `--nodes` 与 `--tasks` 指定文件时，根据最晚到达、服务尾部和可能的等待量设置 `--max-sim-time`。
 
 **网页打不开**
 确认启动终端仍在运行，端口与 URL 一致；默认 `http://127.0.0.1:8765/`。如果端口被占用，换 `--port 8766`。
@@ -340,8 +270,8 @@ B–E 只需把 `jobs_A.csv` / `A-first_fit` 换成对应场景。
 **任务被拒绝**
 看 `tasks.csv` 的 `rejection_reason`。单任务必须能放进一台节点，不能只看 20 台的总容量。
 
-**B–E 能直接跑吗**
-本仓库的 `场景/01_五场景A_E/allpods_20261025/inputs` 已经为五套场景生成好 `submit_time_sec` 和 `service_sec`，可以直接跑。仓库内置的 B–E 原始需求清单没有这两个字段，不能直接运行。
+**在哪查看场景编号和复现命令**
+见[场景索引](场景/00_场景索引.md)。
 
 **为什么 fast 和 realtime 结果略有差异**
 fast 使用精确事件时刻；realtime 包含线程唤醒、调度计算和系统计时粒度，短任务会有毫秒级差异。
@@ -353,30 +283,20 @@ fast 使用精确事件时刻；realtime 包含线程唤醒、调度计算和系
 
 ## 十、测试与复现
 
-```bash
-# GPU 环境、网页和真实场景测试
-python -m unittest discover -s tests -p "test_gpu*.py" -v
-
-# 重新生成五场景输入
-python 场景/01_五场景A_E/allpods_20261025/prepare_inputs.py
-
-# 运行五场景（示例：A）
-python -m vmagent.gpu.run \
-  --nodes 场景/01_五场景A_E/allpods_20261025/inputs/nodes.csv \
-  --tasks 场景/01_五场景A_E/allpods_20261025/inputs/jobs_A.csv \
-  --clock fast --policy first_fit --queue-policy backfill \
-  --measurement-seconds 21600 --max-sim-time 150000 \
-  --output 场景/01_五场景A_E/allpods_20261025/outputs/A-first_fit
+```powershell
+python -m unittest discover -s tests -q
+python tools/verify_metric_formulas.py
+python -m vmagent.gpu.run --scene 01_02
 ```
 
----
+从原始 Parquet 重建整套输入的命令见[场景索引](场景/00_场景索引.md)。
 
 ## 十一、已知限制
 
 1. **不是 GPU 执行模拟器**：GPU 请求只是资源账本中的份额，不模拟 SM、显存带宽、算子性能或多卡通信。
 2. **不建模显存、RAM、NUMA、ASW**：这些字段即使出现在输入中，也不进入约束。
 3. **不做 gang scheduling**：多机任务不会被拆成跨节点 gang；单个 Pod 必须能放进一台节点。
-4. **CPU-only 任务时长可能是近似值**：本次五场景的 CPU-only Pod 不在执行汇总表，使用观测出现时段作为服务时长；详见场景 README。
+4. **CPU-only 任务时长可能是近似值**：CPU-only Pod 的服务时长取观测出现时段，规则见场景索引。
 5. **fast 与 realtime 的时间语义不同**：fast 用于逻辑验证；realtime 用于观察真实节奏，不能保证亚毫秒精度。
 6. **旧 RL 训练代码未适配新动作空间**：需要重新训练，不能直接加载原权重。
 7. **场景负载是请求口径**：`offered_*` 不是实测利用率；>100% 表示需求超容，不表示实际运行到 100% 以上。
@@ -390,4 +310,4 @@ python -m vmagent.gpu.run \
 - 初始版本基于 commit：`cb828fdd153afae208558d006acbc59ddb2e64c5`；后续中文文档与前端改版在 `main` 分支。
 - 许可证：MIT（见 [LICENSE](LICENSE)）
 
-本中文 README 由本次部署补充；`场景/01_五场景A_E/allpods_20261025/` 中的 inputs 与转换脚本随仓库提供，outputs 为本地生成、未提交。原始 `README.md`、`README_GPU.md` 和 `场景/05_场景构建与选型/server_selection/` 中的说明仍然有效。
+其他运行参数见 [GPU 调度说明](README_GPU.md)。

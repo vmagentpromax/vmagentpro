@@ -29,11 +29,14 @@ data instead of a hoped-for schedule.
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_NODES = ROOT / "场景/02_主场景F/hetero8d_20261101/inputs/nodes.csv"
-SOURCE_JOBS = ROOT / "场景/02_主场景F/hetero8d_20261101/inputs/jobs_F.csv"
+sys.path.insert(0, str(ROOT))
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+SOURCE_NODES = LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/nodes.csv"
+SOURCE_JOBS = LEGACY_SCENARIOS / "02_主场景F/hetero8d_20261101/inputs/jobs_F.csv"
 FIELDS = ("pod_id", "gpu_spec_public", "gpu_request", "cpu_request_cores",
           "submit_time_sec", "service_sec", "cluster_id", "duration_match_status",
           "job_type_public", "priority_class", "workload_id")
@@ -111,7 +114,7 @@ def main():
     parser.add_argument("--checkpoint-interval", type=float, default=3600.)
     parser.add_argument("--max-tasks", type=int, default=200)
     parser.add_argument("--hp-after-hours", type=float, default=2.)
-    parser.add_argument("--output", type=Path, default=ROOT / "场景/04_演示场景/spotgpu_demo_20261121")
+    parser.add_argument("--output", type=Path, default=ROOT / "outputs/gpu/legacy_spotgpu_demo")
     args = parser.parse_args()
 
     nodes, jobs, stats = build(args.nodes, args.checkpoint_interval, args.max_tasks, args.hp_after_hours)

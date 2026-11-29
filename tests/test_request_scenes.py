@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "场景/05_场景构建与选型/server_selection"))
+from tools.legacy_scenarios import LEGACY_SCENARIOS
+sys.path.insert(0, str(LEGACY_SCENARIOS / "05_场景构建与选型/server_selection"))
 
 try:
     import numpy as np
@@ -16,10 +16,7 @@ try:
     from vmagent.gpu.environment import GpuSchedEnv, NodeSpec, TaskSpec
     MISSING_DEPENDENCY = None
 except ImportError as exc:
-    # The GPU engine and its tests are standard-library only; numpy and pandas enter
-    # solely through the 场景/05_场景构建与选型/server_selection scenario builders. Without this guard a
-    # plain "python -m unittest discover" turned red on a fresh clone.
-    MISSING_DEPENDENCY = "needs numpy and pandas, imported only by 场景/05_场景构建与选型/server_selection ({})".format(exc)
+    MISSING_DEPENDENCY = "needs the historical scene archive, numpy and pandas ({})".format(exc)
 
 
 @unittest.skipIf(MISSING_DEPENDENCY, MISSING_DEPENDENCY or "")
