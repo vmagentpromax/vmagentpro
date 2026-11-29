@@ -1,14 +1,14 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "02_02",
   "name": "抢占 · 独立 H20 缩池",
-  "method": "采用 P7_real_H20_15d 前8天，全部 GPU 到达及边界任务，CPU-only 按时间等距抽样。",
+  "method": "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。开窗背景留在观测原机，预先冻结放置。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
     "initial_placement": "initial_placement.csv"
   },
-  "node_selection": "沿用 P9 缩池办法，从 P7 选出的30台 8卡224核 H20 按 server_id 取前19台；保留30台源池的到达负载。",
+  "node_selection": "从连续观测选出的30台 8卡224核 H20 按 server_id 取前19台；保留30台源池的正式到达压力。",
   "source_sha256": {
     "P7_real_H20_15d": {
       "nodes.csv": "0718fd5e5a92388ca5b41581a95a18c036546bfb31cb344954dab8daca6cb667",
@@ -19,28 +19,38 @@
   "node_models": {
     "H20": 19
   },
-  "warmup_tasks": 650,
-  "initially_placed_tasks": 574,
+  "background_tasks": 318,
+  "initially_placed_tasks": 318,
   "arrival_tasks": 119000,
+  "background_selection": {
+    "boundary_candidates": 650,
+    "two_hour_activity_candidates": 610,
+    "excluded_outside_pool": 265,
+    "excluded_model_or_capacity_conflict": 27
+  },
+  "background_gpu_priority_counts": {
+    "HP": 50,
+    "LP": 95
+  },
   "gpu_arrival_tasks": 6543,
   "task_duration_sources": {
     "pod_model_request_matched_median_execution_span": 6543,
-    "presence_remaining_proxy": 650,
+    "presence_remaining_proxy": 318,
     "presence_span_proxy": 112457
   },
   "offered_load_ratio": {
-    "gpu": 1.095320830327139,
-    "cpu": 1.2058026427413735
+    "gpu": 0.91244665269556,
+    "cpu": 0.9400277318312859
   },
   "offered_gpu_ratio_by_model": {
-    "H20": 1.095320830327139
+    "H20": 0.91244665269556
   },
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -50,7 +60,7 @@
   },
   "sha256": {
     "nodes.csv": "2b96c79e22ef78e43dfacfd25d38425d26de0da54f48b318c0044834812ff5d4",
-    "tasks.csv": "aaf21afc678d582e247a5be8edffc3b163bcb942ff8c4828ad0e17a7094a79b6",
-    "initial_placement.csv": "953d9b544652788bd6d0641f86ecb2beeae119c48f75865b22bd4d349681e0b5"
+    "tasks.csv": "44cb742bbbca55b19ee0ed9f1e33d7e9bbf9648d62f1e26325d5edcfc6ef24ad",
+    "initial_placement.csv": "307a9d8866b2b8b414a46790d5918310bb48158a2d2524302b44223e3f6d23a2"
   }
 }

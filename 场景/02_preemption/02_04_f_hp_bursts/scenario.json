@@ -1,8 +1,8 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "02_04",
-  "name": "抢占 · F 的 HP 周期突发",
-  "method": "保留 P2 前8天的 GPU 到达与时长，每6小时的前30分钟集中释放 HP；预热只载入 F 中剩余时长至多一天的 GPU 边界任务，CPU 背景校准约76%。",
+  "name": "抢占 · HP 周期突发",
+  "method": "每6小时的前30分钟集中释放 HP，开窗背景只纳入剩余时长至多一天的 GPU 边界任务。CPU 提供负载校准约76%。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
@@ -23,9 +23,18 @@
     "H20": 10,
     "XPU-A": 20
   },
-  "warmup_tasks": 11,
+  "background_tasks": 11,
   "initially_placed_tasks": 11,
   "arrival_tasks": 119000,
+  "background_selection": {
+    "boundary_candidates": 11,
+    "two_hour_activity_candidates": 11,
+    "excluded_outside_pool": 0,
+    "excluded_model_or_capacity_conflict": 0
+  },
+  "background_gpu_priority_counts": {
+    "HP": 11
+  },
   "gpu_arrival_tasks": 20161,
   "task_duration_sources": {
     "job_median_duration": 20161,
@@ -43,9 +52,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -55,7 +64,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "da81eeb6c1e77bd93df9995d9dedfa6f794ea37328e97f787b6f70b753868ddd",
-    "initial_placement.csv": "18a3f86066c58a901415a190df15dd4541b0dfa00ee2c24a031754ab683e16ae"
+    "tasks.csv": "0ea0a9f89bc1987ee5a7c24a74c38f10c8e1ae07b344f91ea8a0f7ff1f6c53a6",
+    "initial_placement.csv": "77a80df8cd7128b897fc2ba6ff2e30c5af2cd999773ad2b07d589882f92afca3"
   }
 }

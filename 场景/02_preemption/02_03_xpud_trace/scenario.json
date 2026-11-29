@@ -1,14 +1,14 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "02_03",
   "name": "抢占 · 独立 XPU-D 回放",
-  "method": "采用 P8_real_XPUD_15d 前8天，全部 GPU 到达及边界任务，CPU-only 按时间等距抽样。",
+  "method": "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。开窗背景留在观测原机，预先冻结放置。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
     "initial_placement": "initial_placement.csv"
   },
-  "node_selection": "沿用 P8 的30台 8卡192核 XPU-D；从15天每日00点规格稳定的节点中，按首小时 min(HP,LP) GPU小时降序取前30。",
+  "node_selection": "从15天每日00点规格稳定的 8卡192核 XPU-D 节点中，按首小时 min(HP,LP) GPU小时降序取前30。",
   "source_sha256": {
     "P8_real_XPUD_15d": {
       "nodes.csv": "72ca37ed57ac51e46d60e19b6f4328bcd5b35084df92f2b6973c82b188ef2a89",
@@ -19,18 +19,28 @@
   "node_models": {
     "XPU-D": 30
   },
-  "warmup_tasks": 637,
-  "initially_placed_tasks": 637,
+  "background_tasks": 557,
+  "initially_placed_tasks": 557,
   "arrival_tasks": 119000,
+  "background_selection": {
+    "boundary_candidates": 637,
+    "two_hour_activity_candidates": 618,
+    "excluded_outside_pool": 0,
+    "excluded_model_or_capacity_conflict": 61
+  },
+  "background_gpu_priority_counts": {
+    "HP": 27,
+    "LP": 29
+  },
   "gpu_arrival_tasks": 17483,
   "task_duration_sources": {
     "pod_model_request_matched_median_execution_span": 17483,
-    "presence_remaining_proxy": 637,
+    "presence_remaining_proxy": 557,
     "presence_span_proxy": 101517
   },
   "offered_load_ratio": {
     "gpu": 0.8326376897387273,
-    "cpu": 0.6742645293112921
+    "cpu": 0.6554290800925421
   },
   "offered_gpu_ratio_by_model": {
     "XPU-D": 0.8326376897387273
@@ -38,9 +48,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -50,7 +60,7 @@
   },
   "sha256": {
     "nodes.csv": "8cf57337b6ac1a73fb20fd06e786f47a5622aa552b500c4443fd6cd886592e5b",
-    "tasks.csv": "4fa6222ccf705eb9a32c14a62890a93f5a6c13bdf19d9a0be81425a5010b7106",
-    "initial_placement.csv": "5fd815c5850875cad388cbf2a0356ae94d664d13bd99e3b1ce55c4a22b94ae1d"
+    "tasks.csv": "896e976957843919b1a5803605368774d1cf47073c775db1fcfb66e59674e49b",
+    "initial_placement.csv": "12e6d365e909e0a2bc9b0fdc0837f5aaa40abe3559674d8039888b9658d677a3"
   }
 }

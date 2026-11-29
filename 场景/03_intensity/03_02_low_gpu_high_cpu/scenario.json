@@ -1,8 +1,8 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "03_02",
   "name": "强度 · 低 GPU / 高 CPU",
-  "method": "固定 F 的到达时刻、每小时任务数和机型。按完整任务模板的资源工作量混合出四个容量档。",
+  "method": "固定到达时刻、每小时任务数和机型，按完整任务模板的资源工作量混合出四个容量档。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
@@ -20,18 +20,28 @@
     "H20": 10,
     "XPU-A": 20
   },
-  "warmup_tasks": 1070,
-  "initially_placed_tasks": 917,
+  "background_tasks": 838,
+  "initially_placed_tasks": 838,
   "arrival_tasks": 118425,
+  "background_selection": {
+    "boundary_candidates": 1070,
+    "two_hour_activity_candidates": 1040,
+    "excluded_outside_pool": 0,
+    "excluded_model_or_capacity_conflict": 202
+  },
+  "background_gpu_priority_counts": {
+    "HP": 209,
+    "LP": 8
+  },
   "gpu_arrival_tasks": 5693,
   "task_duration_sources": {
     "job_median_duration": 5693,
     "observed_presence_span": 112732,
-    "presence_remaining": 1070
+    "presence_remaining": 838
   },
   "offered_load_ratio": {
     "gpu": 0.7810265968563127,
-    "cpu": 1.0400880601507192
+    "cpu": 1.040001750500776
   },
   "offered_gpu_ratio_by_model": {
     "XPU-A": 0.7800016756784488,
@@ -40,9 +50,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -52,7 +62,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "f55031cd5770911aa2a48eccd03233a4c767f89643d727ee4d3106a9f1fdba76",
-    "initial_placement.csv": "226098ec3f5014ff5435204bfbc7e9fd53ec7309df0107f30de145422a794543"
+    "tasks.csv": "e4d90ca3124694fa80125f2bb5f565b1ea9cd6f80949c8600965e1986de0736b",
+    "initial_placement.csv": "df10d2a67344de1e954048b95a4fd8510475e96da7ad81a0d707ca0c0cce179c"
   }
 }

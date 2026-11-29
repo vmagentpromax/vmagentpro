@@ -35,9 +35,29 @@ class NumberedScenarioTests(unittest.TestCase):
         for key, manifest in self.manifests.items():
             with self.subTest(scene=key):
                 self.assertTrue(117000 <= manifest["arrival_tasks"] <= 123000)
-                self.assertEqual(3600, manifest["run"]["measurement_start_seconds"])
+                self.assertEqual(0, manifest["run"]["measurement_start_seconds"])
                 self.assertEqual(8 * 86400, manifest["run"]["measurement_seconds"])
                 self.assertGreater(manifest["initially_placed_tasks"], 0)
+                self.assertEqual(manifest["background_tasks"], manifest["initially_placed_tasks"])
+
+    def test_background_tasks_are_placed_and_have_a_priority_at_opening(self):
+        for key, entry in self.entries.items():
+            with self.subTest(scene=key):
+                with entry["initial_placement"].open(encoding="utf-8", newline="") as handle:
+                    placed_ids = {row["pod_id"] for row in csv.DictReader(handle)}
+                opening = {}
+                with entry["tasks"].open(encoding="utf-8", newline="") as handle:
+                    for row in csv.DictReader(handle):
+                        if float(row["submit_time_sec"]) > 0:
+                            break
+                        if row["arrival_source"] == "initial_background":
+                            opening[row["pod_id"]] = row
+                self.assertEqual(placed_ids, set(opening))
+                self.assertTrue(all(row["priority_class"] in {"HP", "LP", "Other"} for row in opening.values()))
+                self.assertTrue(all(float(row["service_sec"]) > 0 for row in opening.values()))
+                gpu_priorities = Counter(row["priority_class"] for row in opening.values()
+                                         if float(row["gpu_request"]) > 0)
+                self.assertEqual(self.manifests[key]["background_gpu_priority_counts"], dict(gpu_priorities))
 
     def test_fragmentation_controls_and_source(self):
         manifests = [self.manifests[f"01_0{index}"] for index in range(1, 5)]
@@ -51,7 +71,9 @@ class NumberedScenarioTests(unittest.TestCase):
 
     def test_preemption_includes_independent_sources(self):
         f, h20, xpud, burst = (self.manifests[f"02_0{index}"] for index in range(1, 5))
-        self.assertEqual(119495, f["arrival_tasks"] + f["warmup_tasks"])
+        self.assertEqual(118425, f["arrival_tasks"])
+        self.assertGreater(h20["background_gpu_priority_counts"]["LP"], 0)
+        self.assertGreater(xpud["background_gpu_priority_counts"]["LP"], 0)
         self.assertEqual({"H20": 19}, h20["node_models"])
         self.assertEqual({"XPU-D": 30}, xpud["node_models"])
         self.assertEqual(3, len({m["sha256"]["nodes.csv"] for m in (f, h20, xpud, burst)}))
@@ -62,7 +84,7 @@ class NumberedScenarioTests(unittest.TestCase):
         for key in ("03_01", "03_02", "03_03", "03_04"):
             with self.entries[key]["tasks"].open(encoding="utf-8", newline="") as handle:
                 quotas.append(Counter((row["submit_time_sec"], row["allowed_gpu_types"])
-                                      for row in csv.DictReader(handle) if float(row["submit_time_sec"]) >= 3600))
+                                      for row in csv.DictReader(handle) if row["arrival_source"] != "initial_background"))
         self.assertEqual([quotas[0]] * 4, quotas)
         for key, (gpu, cpu) in zip(("03_01", "03_02", "03_03", "03_04"),
                                   ((.78, .80), (.78, 1.04), (1.04, .80), (1.04, 1.04))):
@@ -74,8 +96,8 @@ class NumberedScenarioTests(unittest.TestCase):
         key = "01_03"
         entry = self.entries[key]
         env, _ = make_environment(entry["nodes"], entry["tasks"], entry["initial_placement"],
-                                  clock="fast", measurement_window=[3600, 694800])
+                                  clock="fast", measurement_window=[0, 691200])
         env.reset()
-        self.assertEqual(self.manifests[key]["warmup_tasks"], len(env.initial_placement))
+        self.assertEqual(self.manifests[key]["background_tasks"], len(env.initial_placement))
         self.assertEqual(560, env.total_gpu - sum(env.free_gpu))
         self.assertEqual(3, max(env.free_gpu))

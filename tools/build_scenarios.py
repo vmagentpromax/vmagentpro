@@ -18,7 +18,6 @@ PREEMPTION_BACKUP = LEGACY_SCENARIOS / "03_碎片整理与十场景/十场景抢
 HOUR = 3600
 DAY = 24 * HOUR
 WINDOW = 8 * DAY
-END = HOUR + WINDOW
 SEED = 20261129
 NODE_COLUMNS = ("server_id", "cluster_id", "gpu_spec_public", "gpu_count", "cpu_capacity_cores", "asw_id")
 TASK_COLUMNS = ("pod_id", "source_pod_id", "workload_id", "allowed_gpu_types", "gpu_request", "cpu_request_cores",
@@ -73,33 +72,85 @@ def trace_rows(rows, shifted=False):
     for row in rows:
         old = float(row["submit_time_sec"])
         if old == 0:
-            service = float(row["service_sec"]) + (0 if shifted else HOUR)
-            warm.append(normalize(row, 0, "warmup_boundary", duration=service))
+            service = float(row["service_sec"]) - (HOUR if shifted else 0)
+            warm.append(normalize(row, 0, "initial_background", duration=service))
         else:
             hour = int((old - (HOUR if shifted else 0)) // HOUR)
             if not 0 <= hour < WINDOW // HOUR:
                 continue
             offset = int(digest("arrival", row["pod_id"])[:12], 16) / 16**12
-            arrivals.append(normalize(row, HOUR * (1 + hour + offset), "first_observed_hour_hash"))
+            arrivals.append(normalize(row, HOUR * (hour + offset), "first_observed_hour_hash"))
     return warm, arrivals
 
 
-def seed_layout(nodes, warm):
-    """Shared, policy-independent initial admission. Overflow stays in the t=0 queue."""
-    free = [[n["gpu_count"], n["cpu_capacity_cores"]] for n in nodes]
-    result = []
-    for task in sorted(warm, key=lambda row: (row["allowed_gpu_types"] == "[]", row["pod_id"])):
+def opening_candidates(db, root, day, source_nodes, boundary):
+    """Reconstruct running candidates with activity on the same host in both boundary hours."""
+    raw = root / "asi_opensource_pod_hourly"
+    partitions = [raw / f"day={day-1}" / "hour=23", raw / f"day={day}" / "hour=00"]
+    files = []
+    for partition in partitions:
+        parts = sorted(str(path) for path in partition.glob("*.parquet"))
+        if not parts:
+            raise FileNotFoundError(partition)
+        files.extend(parts)
+
+    by_id = {task["pod_id"]: task for task in boundary}
+    rows = db.execute("""
+        WITH active AS (
+            SELECT pod_id, server_id, CAST(day AS INT) AS source_day, gpu_spec_public,
+                   gpu_request, cpu_request_cores, priority_class, job_type_public, workload_id
+            FROM read_parquet(?, hive_partitioning=true, union_by_name=true)
+            WHERE pod_id IN (SELECT unnest(?)) AND server_id IN (SELECT unnest(?))
+              AND gpu_request >= 0 AND cpu_request_cores >= 0
+              AND isfinite(gpu_request) AND isfinite(cpu_request_cores)
+              AND (gpu_request > 0 OR cpu_request_cores > 0)
+              AND (state_public = 'Running'
+                OR (state_public = 'Unknown' AND
+                    ((gpu_request > 0 AND used_gpu_hours > 0)
+                     OR (gpu_request = 0 AND avg_cpu_request_util > 0))))
+        )
+        SELECT now.pod_id, now.server_id, now.gpu_spec_public, now.gpu_request, now.cpu_request_cores,
+               now.priority_class, now.job_type_public, now.workload_id
+        FROM active now
+        WHERE now.source_day = ?
+          AND EXISTS (SELECT 1 FROM active previous
+                      WHERE previous.source_day = ? AND previous.pod_id = now.pod_id
+                        AND previous.server_id = now.server_id)
+        QUALIFY row_number() OVER (PARTITION BY now.pod_id
+            ORDER BY now.server_id, now.gpu_spec_public, now.gpu_request, now.cpu_request_cores,
+                     now.priority_class, now.job_type_public, now.workload_id) = 1
+        ORDER BY now.pod_id
+        """, [files, list(by_id), [row["server_id"] for row in source_nodes], day, day - 1]).fetchall()
+    return [
+        (dict(by_id[pid], gpu_request=float(gpu), cpu_request_cores=float(cpu),
+              allowed_gpu_types=json.dumps([model] if gpu else []),
+              priority_class=priority or "Other", job_type_public=kind or "unknown",
+              workload_id=workload or ""), server)
+        for pid, server, model, gpu, cpu, priority, kind, workload in rows
+    ]
+
+
+def place_background(nodes, candidates, boundary_count):
+    """Keep source-node locations and apply a fixed feasibility check."""
+    free = {row["server_id"]: [row["gpu_count"], row["cpu_capacity_cores"]] for row in nodes}
+    models = {row["server_id"]: json.dumps([row["gpu_spec_public"]]) for row in nodes}
+    tasks, placement = [], []
+    outside_pool = conflicts = 0
+    for task, server in sorted(candidates, key=lambda pair: (pair[0]["gpu_request"] == 0, pair[0]["pod_id"])):
+        if server not in free:
+            outside_pool += 1
+            continue
         g, c = task["gpu_request"], task["cpu_request_cores"]
-        for index, node in enumerate(nodes):
-            if g and json.dumps([node["gpu_spec_public"]]) != task["allowed_gpu_types"]:
-                continue
-            if g > free[index][0] + 1e-9 or c > free[index][1] + 1e-9:
-                continue
-            free[index][0] -= g
-            free[index][1] -= c
-            result.append({"pod_id": task["pod_id"], "server_id": node["server_id"]})
-            break
-    return result
+        if (g and task["allowed_gpu_types"] != models[server]) or g > free[server][0] + 1e-9 or c > free[server][1] + 1e-9:
+            conflicts += 1
+            continue
+        free[server][0] -= g
+        free[server][1] -= c
+        tasks.append(task)
+        placement.append({"pod_id": task["pod_id"], "server_id": server})
+    audit = {"boundary_candidates": boundary_count, "two_hour_activity_candidates": len(candidates),
+             "excluded_outside_pool": outside_pool, "excluded_model_or_capacity_conflict": conflicts}
+    return tasks, placement, audit
 
 
 def write_csv(path, columns, rows):
@@ -111,17 +162,21 @@ def write_csv(path, columns, rows):
 
 def work(task, resource, submit=None):
     start = task["submit_time_sec"] if submit is None else submit
-    overlap = max(0, min(END, start + task["service_sec"]) - max(HOUR, start))
+    overlap = max(0, min(WINDOW, start + task["service_sec"]) - start)
     return task[resource] * overlap
 
 
-def write_scene(out, slug, name, nodes, warm, arrivals, placement, selection, sources, method, **options):
+def write_scene(out, slug, name, nodes, background, arrivals, placement, selection, sources, method,
+                *, background_audit=None, **options):
     folder = out / slug
     folder.mkdir(parents=True, exist_ok=True)
-    tasks = sorted([*warm, *arrivals], key=lambda row: (row["submit_time_sec"], row["pod_id"]))
+    tasks = sorted([*background, *arrivals], key=lambda row: (row["submit_time_sec"], row["pod_id"]))
     if len({row["pod_id"] for row in tasks}) != len(tasks) or not 100000 <= len(arrivals) <= 135000:
         raise ValueError(f"Invalid sequence size or duplicate ID in {slug}: {len(arrivals)}")
-    if not placement or len({item["pod_id"] for item in placement}) != len(placement):
+    placed_ids = {item["pod_id"] for item in placement}
+    if (not placement or len(placed_ids) != len(placement)
+            or placed_ids != {task["pod_id"] for task in background}
+            or any(task["submit_time_sec"] != 0 or task["service_sec"] <= 0 for task in background)):
         raise ValueError(f"Invalid initial placement in {slug}")
     model_cap = Counter()
     for node in nodes:
@@ -142,15 +197,18 @@ def write_scene(out, slug, name, nodes, warm, arrivals, placement, selection, so
     files = {key: filename for key, filename in (("nodes", "nodes.csv"), ("tasks", "tasks.csv"),
                                                  ("initial_placement", "initial_placement.csv"))}
     manifest = {
-        "schema_version": 2, "id": folder.name[:5], "name": name, "method": method,
+        "schema_version": 3, "id": folder.name[:5], "name": name, "method": method,
         "inputs": files, "node_selection": selection, "source_sha256": sources,
         "node_count": len(nodes), "node_models": dict(sorted(Counter(n["gpu_spec_public"] for n in nodes).items())),
-        "warmup_tasks": len(warm), "initially_placed_tasks": len(placement), "arrival_tasks": len(arrivals),
+        "background_tasks": len(background), "initially_placed_tasks": len(placement), "arrival_tasks": len(arrivals),
+        "background_selection": background_audit or {"mode": "prescribed_layout"},
+        "background_gpu_priority_counts": dict(sorted(Counter(task["priority_class"] for task in background
+                                                              if task["gpu_request"] > 0).items())),
         "gpu_arrival_tasks": sum(task["gpu_request"] > 0 for task in arrivals),
         "task_duration_sources": dict(sorted(Counter(task["duration_match_status"] for task in tasks).items())),
         "offered_load_ratio": ratios, "offered_gpu_ratio_by_model": per_model,
-        "run": {"clock": "fast", "queue_policy": "backfill", "measurement_start_seconds": HOUR,
-                "measurement_seconds": WINDOW, "max_sim_time": HOUR + 90 * DAY,
+        "run": {"clock": "fast", "queue_policy": "backfill", "measurement_start_seconds": 0,
+                "measurement_seconds": WINDOW, "max_sim_time": 90 * DAY,
                 "cpu_background_fraction": 0, "checkpoint_interval": HOUR, "seed": 42,
                 "policy": "first_fit", "migration": "none", "migration_max_total_moves": 80, **options},
         "sha256": {name: sha(folder / name) for name in files.values()},
@@ -158,7 +216,7 @@ def write_scene(out, slug, name, nodes, warm, arrivals, placement, selection, so
     with (folder / "scenario.json").open("w", encoding="utf-8", newline="\n") as handle:
         json.dump(manifest, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
-    print(f'{manifest["id"]}: {len(nodes)} nodes, {len(warm)}+{len(arrivals)} tasks, '
+    print(f'{manifest["id"]}: {len(nodes)} nodes, {len(background)}+{len(arrivals)} tasks, '
           f'GPU={ratios["gpu"]:.3f} CPU={ratios["cpu"]:.3f}', flush=True)
 
 
@@ -198,42 +256,50 @@ def raw_inventory(db, root, day, nodes):
         raise ValueError(f"Archive inventory disagrees with {snapshot}")
 
 
-def preemption(out, archive, f, db, raw):
-    nodes, warm, arrivals, source = f
-    write_scene(out, "02_preemption/02_01_f_heterogeneous", "抢占 · F 异构回放",
-                nodes, warm, arrivals, seed_layout(nodes, warm), F_SELECTION,
-                {"P0_real_F8d": source}, "承接 F/P0 的原始窗口、优先级与需求，八天连续回放。", policy="spotgpu")
+def preemption(out, archive, f, f_candidates, f_background, db, raw):
+    nodes, boundary, arrivals, source = f
+    background, placement, audit = f_background
+    write_scene(out, "02_preemption/02_01_f_heterogeneous", "抢占 · 异构集群连续回放",
+                nodes, background, arrivals, placement, F_SELECTION,
+                {"P0_real_F8d": source}, "八天连续回放，按开窗相邻两小时的同机活动装入背景。",
+                background_audit=audit, policy="spotgpu")
     for sid, folder, name, size, day, text in (
         ("02_02_h20_capacity", "P7_real_H20_15d", "抢占 · 独立 H20 缩池", 19, 158,
-         "沿用 P9 缩池办法，从 P7 选出的30台 8卡224核 H20 按 server_id 取前19台；保留30台源池的到达负载。"),
+         "从连续观测选出的30台 8卡224核 H20 按 server_id 取前19台；保留30台源池的正式到达压力。"),
         ("02_03_xpud_trace", "P8_real_XPUD_15d", "抢占 · 独立 XPU-D 回放", 30, 132,
-         "沿用 P8 的30台 8卡192核 XPU-D；从15天每日00点规格稳定的节点中，按首小时 min(HP,LP) GPU小时降序取前30。"),
+         "从15天每日00点规格稳定的 8卡192核 XPU-D 节点中，按首小时 min(HP,LP) GPU小时降序取前30。"),
     ):
-        nodes, warm, arrivals, hashes = read_trace(archive / folder)
-        nodes = nodes[:size]
-        raw_inventory(db, raw, day, nodes)
-        tasks = select_cpu(arrivals, 119000)
-        write_scene(out, "02_preemption/" + sid, name, nodes, warm, tasks, seed_layout(nodes, warm), text,
-                    {folder: hashes}, f"采用 {folder} 前8天，全部 GPU 到达及边界任务，CPU-only 按时间等距抽样。",
-                    policy="spotgpu")
+        source_nodes, boundary_tasks, source_arrivals, hashes = read_trace(archive / folder)
+        targets = source_nodes[:size]
+        raw_inventory(db, raw, day, targets)
+        eligible = opening_candidates(db, raw, day, source_nodes, boundary_tasks)
+        initial, layout, checks = place_background(targets, eligible, len(boundary_tasks))
+        tasks = select_cpu(source_arrivals, 119000)
+        write_scene(out, "02_preemption/" + sid, name, targets, initial, tasks, layout, text,
+                    {folder: hashes}, "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。"
+                    "开窗背景留在观测原机，预先冻结放置。",
+                    background_audit=checks, policy="spotgpu")
 
-    nodes, warm, arrivals, source = f
-    warm = [task for task in warm if task["gpu_request"] > 0 and task["service_sec"] <= HOUR + DAY]
+    short_boundary = [task for task in boundary if task["gpu_request"] > 0 and task["service_sec"] <= DAY]
+    short_ids = {task["pod_id"] for task in short_boundary}
+    short_candidates = [pair for pair in f_candidates if pair[0]["pod_id"] in short_ids]
+    background, placement, audit = place_background(nodes, short_candidates, len(short_boundary))
     path = archive / "P2_burst" / "tasks.csv"
     burst = []
     for row in read_csv(path):
         time = float(row["submit_time_sec"])
         if 0 <= time < WINDOW:
-            burst.append(normalize(row, HOUR + time, "archived_hp_burst"))
+            burst.append(normalize(row, time, "archived_hp_burst"))
     cpu_slots = select_cpu([task for task in arrivals if not task["gpu_request"]], 119000 - len(burst))
     target = .76 * WINDOW * sum(n["cpu_capacity_cores"] for n in nodes)
-    contribution = math.fsum(work(task, "cpu_request_cores") for task in warm + burst)
+    contribution = math.fsum(work(task, "cpu_request_cores") for task in background + burst)
     cpu = mix_templates(cpu_slots, cpu_slots, "cpu_request_cores", target - contribution, "burst-cpu")
-    write_scene(out, "02_preemption/02_04_f_hp_bursts", "抢占 · F 的 HP 周期突发",
-                nodes, warm, burst + cpu, seed_layout(nodes, warm), F_SELECTION,
+    write_scene(out, "02_preemption/02_04_f_hp_bursts", "抢占 · HP 周期突发",
+                nodes, background, burst + cpu, placement, F_SELECTION,
                 {"P0_real_F8d": source, "P2_burst": {"tasks.csv": sha(path)}},
-                "保留 P2 前8天的 GPU 到达与时长，每6小时的前30分钟集中释放 HP；预热只载入 F 中剩余时长至多一天的 GPU 边界任务，CPU 背景校准约76%。",
-                policy="spotgpu")
+                "每6小时的前30分钟集中释放 HP，开窗背景只纳入剩余时长至多一天的 GPU 边界任务。"
+                "CPU 提供负载校准约76%。",
+                background_audit=audit, policy="spotgpu")
 
 
 def parquet_rows(db, path):
@@ -262,8 +328,8 @@ def fragmentation(out, archive, f, h20, db, raw):
         raw_inventory(db, raw, 0, nodes)
         warm, placement = [], []
         for row in parquet_rows(db, files["initial_pods"]):
-            warm.append(normalize(dict(row, duration_match_status="benchmark_residual_proxy"), 0, "warmup_boundary",
-                                  duration=HOUR + row["remaining_duration_sec"]))
+            warm.append(normalize(dict(row, duration_match_status="benchmark_residual_proxy"), 0, "initial_background",
+                                  duration=row["remaining_duration_sec"]))
             placement.append({"pod_id": row["pod_id"], "server_id": row["server_id"]})
         placement.sort(key=lambda row: row["pod_id"])
 
@@ -271,7 +337,7 @@ def fragmentation(out, archive, f, h20, db, raw):
         first = []
         for row in pattern:
             first.append(normalize(dict(row, duration_match_status="benchmark_duration_proxy"),
-                                   HOUR + row["arrival_time_sec"], "benchmark_opening_wave",
+                                   row["arrival_time_sec"], "benchmark_opening_wave",
                                    duration=row["duration_sec"]))
         # The opening wave and initial state reproduce the original pressure experiment.
         # Later waves reuse its gap/size pattern with independent, empirically timed templates.
@@ -281,7 +347,7 @@ def fragmentation(out, archive, f, h20, db, raw):
             for stream in range(3):
                 for index, row in enumerate(pattern):
                     task = rng.choice(templates[float(row["gpu_request"])])
-                    submit = HOUR + wave * 4 * HOUR + stream * 120 + row["arrival_time_sec"]
+                    submit = wave * 4 * HOUR + stream * 120 + row["arrival_time_sec"]
                     later.append(dict(task, pod_id=f"wave{wave:02d}-{stream}-{index:03d}",
                                       submit_time_sec=round(submit, 6), arrival_source="benchmark_repeated_wave"))
         warm_ids = {row["pod_id"] for row in warm + first}
@@ -328,9 +394,9 @@ def mix_templates(slots, pool, resource, total, label):
     return chosen
 
 
-def intensity(out, f):
-    nodes, warm, arrivals, source = f
-    placement = seed_layout(nodes, warm)
+def intensity(out, f, f_background):
+    nodes, _, arrivals, source = f
+    warm, placement, audit = f_background
     groups = defaultdict(list)
     for task in sorted(arrivals, key=lambda row: (row["submit_time_sec"], row["pod_id"])):
         groups[task["allowed_gpu_types"]].append(task)
@@ -355,7 +421,8 @@ def intensity(out, f):
             write_scene(out, f"03_intensity/03_{2 * gi + ci + 1:02d}_{g_name}_gpu_{c_name}_cpu",
                         f"强度 · {'高' if gi else '低'} GPU / {'高' if ci else '低'} CPU",
                         nodes, warm, gpu_tasks + cpu, placement, F_SELECTION, {"P0_real_F8d": source},
-                        "固定 F 的到达时刻、每小时任务数和机型。按完整任务模板的资源工作量混合出四个容量档。")
+                        "固定到达时刻、每小时任务数和机型，按完整任务模板的资源工作量混合出四个容量档。",
+                        background_audit=audit)
 
 
 def build(out, raw, preemption_archive, benchmark_archive):
@@ -367,8 +434,10 @@ def build(out, raw, preemption_archive, benchmark_archive):
         raw_inventory(db, raw, 109, f[0])
         h20 = read_trace(preemption_archive / "P7_real_H20_15d")
         fragmentation(out, benchmark_archive, f, h20, db, raw)
-        preemption(out, preemption_archive, f, db, raw)
-        intensity(out, f)
+        candidates = opening_candidates(db, raw, 109, f[0], f[1])
+        background = place_background(f[0], candidates, len(f[1]))
+        preemption(out, preemption_archive, f, candidates, background, db, raw)
+        intensity(out, f, background)
 
 
 if __name__ == "__main__":

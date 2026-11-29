@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "01_04",
   "name": "碎片整理 · 大任务突发",
   "method": "沿用 S4 初态和首轮；每四小时三股错峰复用卡数与到达间隔；F 的十万条 CPU-only 任务作共同背景。",
@@ -28,9 +28,16 @@
   "node_models": {
     "H20": 100
   },
-  "warmup_tasks": 293,
+  "background_tasks": 293,
   "initially_placed_tasks": 293,
   "arrival_tasks": 117040,
+  "background_selection": {
+    "mode": "prescribed_layout"
+  },
+  "background_gpu_priority_counts": {
+    "HP": 217,
+    "LP": 76
+  },
   "gpu_arrival_tasks": 17040,
   "task_duration_sources": {
     "benchmark_duration_proxy": 120,
@@ -48,9 +55,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -60,7 +67,7 @@
   },
   "sha256": {
     "nodes.csv": "db5a76cb5a400a9e0c6a56058ea3beacb41a3678f8e6ae803916add0e897bf75",
-    "tasks.csv": "997f37b77bfc611a4e03c41e0073822166470534cca40fc49cee7753a9602f84",
+    "tasks.csv": "69e82e7c12a16be9e0e995f910ed6543237c0062635593804c050b0d76aebe2b",
     "initial_placement.csv": "88af8cfc13bae564a6631c84e0cb04492a31cf3be4895278360757385c3175dc"
   }
 }

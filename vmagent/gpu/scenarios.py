@@ -13,10 +13,11 @@ def scenarios():
     for path in sorted(SCENARIO_ROOT.glob("*/*/scenario.json")):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         models = " + ".join(f"{count} 台 {model}" for model, count in manifest["node_models"].items())
+        initial_pods = manifest["initially_placed_tasks"]
         entries[manifest["id"]] = {
             "label": f'{manifest["id"]} {manifest["name"]}',
             "note": (f"{models} · "
-                     f'{manifest["arrival_tasks"]:,} 条到达 + {manifest["warmup_tasks"]} 条预热'),
+                     f'{manifest["arrival_tasks"]:,} 条到达 + {initial_pods} 条开窗背景'),
             "run": manifest["run"],
             **{key: path.parent / name for key, name in manifest["inputs"].items()},
         }

@@ -120,7 +120,7 @@
         </label>
         <label class="field">测量开始时间（秒）
           <input id="measurement-start" type="number" value="0" min="0" step="1">
-          <small>这个时刻之前算预热，不计入测量窗口。</small>
+          <small>内置场景从第 0 秒计量，背景任务在这一刻直接占用资源。</small>
         </label>
         <label class="field">测量窗口长度（秒）
           <input id="measurement" type="number" value="21600" min="0.001" step="1">
@@ -163,7 +163,7 @@
       <div class="help-body">
         <h3>第一次使用</h3>
         <ol>
-          <li>在“选择数据”点击编号场景，会载入输入、预热布局和运行参数。</li>
+          <li>在“选择数据”点击编号场景，会载入输入、开窗背景布局和运行参数。</li>
           <li>比较碎片整理时固定 01_02，分别关闭和开启多步迁移。</li>
           <li>比较抢占时固定 02_01，分别选择 First Fit 和 SpotGPU。</li>
           <li>右侧观察完成数、资源曲线、分机型负载、服务器和任务状态；结束后在左侧下载结果。</li>
@@ -302,7 +302,7 @@
           </select>
         </label>
       </div>
-      <p class="hint">服务时间从实际开始运行时计时；“时长来源”列标明服务时长是执行汇总、观测时段还是预热剩余时长。</p>
+      <p class="hint">服务时间从实际开始运行时计时；“时长来源”列标明服务时长是执行汇总、观测时段还是开窗剩余时长。</p>
       <div class="table-wrap table-tasks">
         <table>
           <thead><tr><th>Pod ID</th><th>GPU</th><th>CPU 核</th><th>到达 s</th><th>服务 s</th><th>开始 s</th><th>结束 s</th><th>等待 s</th><th>状态</th><th>时长来源</th></tr></thead>

@@ -18,13 +18,13 @@ python -m vmagent.gpu.run --scene 02_01
 
 不需要 numpy / pandas / torch / gym / TensorFlow；推荐 Python 3.11，最低 3.8。
 
-当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，共 12 组，每组约 12 万条正式到达。选机、预热、时间重建及对照命令见[场景索引](场景/00_场景索引.md)。
+当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，共 12 组，每组约 12 万条正式到达。选机、开窗背景、时间重建及对照命令见[场景索引](场景/00_场景索引.md)。
 
 ## 输入与输出
 
 | | 内容 |
 |---|---|
-| **输入** | `nodes.csv`（每台节点一行：`server_id, cluster_id, gpu_spec_public, gpu_count, cpu_capacity_cores[, asw_id]`）、`tasks.csv`（每个 pod 一行：GPU/CPU 请求、到达时刻、服务时长、机型白名单、优先级…）、`initial_placement.csv`（`pod_id, server_id`，预热布局）和 `scenario.json`（场景参数与来源） |
+| **输入** | `nodes.csv`（每台节点一行：`server_id, cluster_id, gpu_spec_public, gpu_count, cpu_capacity_cores[, asw_id]`）、`tasks.csv`（每个 pod 一行：GPU/CPU 请求、到达时刻、服务时长、机型白名单、优先级…）、`initial_placement.csv`（`pod_id, server_id`，开窗第 0 秒的在运行布局）和 `scenario.json`（场景参数与来源） |
 | **输出** | `summary.json`（整局指标）、`tasks.csv`（每任务）、`events.csv`（每事件，带当时账本快照）、`resource_history.csv`、`nodes_final.csv`、`run_manifest.json`（含环境戳） |
 
 字段逐条含义、以及"哪些比率的分母是什么"见 [`README_GPU.md`](README_GPU.md) 与

@@ -13,7 +13,7 @@ const eventTone = {reset:"neutral", arrival:"info", start:"active", complete:"su
 const durationNames = {
   job_median_duration: "执行汇总中位数",
   observed_presence_span: "观测出现时段",
-  presence_remaining: "预热剩余时长",
+  presence_remaining: "开窗剩余时长",
   ambiguous_longest_span_proxy: "多段 · 最长段代理",
   single_matching_span: "单条匹配"
 };

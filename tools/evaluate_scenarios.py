@@ -42,7 +42,9 @@ def compare_case(job):
         if event["event"] == "start":
             first.setdefault(event["pod_id"], event["time_sec"])
 
-    formal = [task for task in env.tasks if start <= task.submit_time < end]
+    background = env.initial_placement
+    formal = [task for task in env.tasks
+              if task.pod_id not in background and start <= task.submit_time < end]
     cohorts = {
         "all": formal,
         "cpu_only": [task for task in formal if task.gpu == 0],
@@ -59,7 +61,9 @@ def compare_case(job):
            "peak_queue": summary["peak_queue_length"],
            "gpu_effective_pct": round(100 * summary["effective_gpu_ratio"], 3),
            "cpu_reserved_pct": round(100 * summary["reserved_cpu_ratio"], 3),
-           "preemptions": summary["preemptions"], "wasted_gpu_seconds": round(summary["wasted_gpu_sec"], 3),
+           "preemptions": summary["preemptions"],
+           "background_preemptions": sum(env.records[pid]["preemption_count"] for pid in background),
+           "wasted_gpu_seconds": round(summary["wasted_gpu_sec"], 3),
            "moves": summary["migration"]["completed_count"],
            "gpu_pause_seconds": round(summary["migration"]["gpu_pause_sec"], 3)}
     for name, cohort in cohorts.items():
@@ -73,7 +77,7 @@ def compare_case(job):
         row[f"{name}_mean_jct_sec"] = round(sum(jct) / len(jct), 3) if jct else ""
     print(f'{manifest["id"]} {preset}: {summary["end_reason"]}, '
           f'GPU P95={row["gpu_p95_wait_sec"]}, HP P95={row["hp_gpu_p95_wait_sec"]}, '
-          f'CPU P95={row["cpu_only_p95_wait_sec"]}, '
+          f'CPU P95={row["cpu_only_p95_wait_sec"]}, 背景抢占={row["background_preemptions"]}, '
           f'opening 4+ GPU P95={row["opening_large_gpu_p95_wait_sec"]}', flush=True)
     return row
 

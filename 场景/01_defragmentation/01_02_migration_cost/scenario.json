@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "01_02",
   "name": "碎片整理 · 不同迁移成本",
   "method": "沿用 S2 初态和首轮；每四小时三股错峰复用卡数与到达间隔；F 的十万条 CPU-only 任务作共同背景。",
@@ -28,9 +28,16 @@
   "node_models": {
     "H20": 100
   },
-  "warmup_tasks": 293,
+  "background_tasks": 293,
   "initially_placed_tasks": 293,
   "arrival_tasks": 122720,
+  "background_selection": {
+    "mode": "prescribed_layout"
+  },
+  "background_gpu_priority_counts": {
+    "HP": 217,
+    "LP": 76
+  },
   "gpu_arrival_tasks": 22720,
   "task_duration_sources": {
     "benchmark_duration_proxy": 160,
@@ -48,9 +55,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -60,7 +67,7 @@
   },
   "sha256": {
     "nodes.csv": "db5a76cb5a400a9e0c6a56058ea3beacb41a3678f8e6ae803916add0e897bf75",
-    "tasks.csv": "d8d139ffaea24e76dd1c93081aa65d4742f31a02e7ba46cfae14374ecc01a1da",
+    "tasks.csv": "ff8496932865297afd984c6b78d419c081e618502997f430ec9334f10030f31f",
     "initial_placement.csv": "88af8cfc13bae564a6631c84e0cb04492a31cf3be4895278360757385c3175dc"
   }
 }

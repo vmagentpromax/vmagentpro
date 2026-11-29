@@ -63,8 +63,8 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(demo["available"], demo["missing_files"])
         self.assertEqual("spotgpu", demo["run"]["policy"])
         selection = self.get_json("/api/builtin", {"dataset": "02_01"})
-        self.assertEqual((30, 119495), (selection["node_count"], selection["task_count"]))
-        self.assertEqual(3600, selection["config"]["measurement_start_seconds"])
+        self.assertEqual((30, 119263), (selection["node_count"], selection["task_count"]))
+        self.assertEqual(0, selection["config"]["measurement_start_seconds"])
         self.assertEqual(8 * 24 * 3600, selection["config"]["measurement_seconds"])
 
     def test_unknown_builtin_dataset_is_rejected(self):

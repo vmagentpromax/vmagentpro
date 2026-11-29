@@ -1,8 +1,8 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "02_01",
-  "name": "抢占 · F 异构回放",
-  "method": "承接 F/P0 的原始窗口、优先级与需求，八天连续回放。",
+  "name": "抢占 · 异构集群连续回放",
+  "method": "八天连续回放，按开窗相邻两小时的同机活动装入背景。",
   "inputs": {
     "nodes": "nodes.csv",
     "tasks": "tasks.csv",
@@ -20,18 +20,28 @@
     "H20": 10,
     "XPU-A": 20
   },
-  "warmup_tasks": 1070,
-  "initially_placed_tasks": 917,
+  "background_tasks": 838,
+  "initially_placed_tasks": 838,
   "arrival_tasks": 118425,
+  "background_selection": {
+    "boundary_candidates": 1070,
+    "two_hour_activity_candidates": 1040,
+    "excluded_outside_pool": 0,
+    "excluded_model_or_capacity_conflict": 202
+  },
+  "background_gpu_priority_counts": {
+    "HP": 209,
+    "LP": 8
+  },
   "gpu_arrival_tasks": 5693,
   "task_duration_sources": {
     "job_median_duration": 5693,
     "observed_presence_span": 112732,
-    "presence_remaining": 1070
+    "presence_remaining": 838
   },
   "offered_load_ratio": {
     "gpu": 0.9610676082557328,
-    "cpu": 1.439049087229462
+    "cpu": 1.3558681157306194
   },
   "offered_gpu_ratio_by_model": {
     "XPU-A": 1.0403832059801612,
@@ -40,9 +50,9 @@
   "run": {
     "clock": "fast",
     "queue_policy": "backfill",
-    "measurement_start_seconds": 3600,
+    "measurement_start_seconds": 0,
     "measurement_seconds": 691200,
-    "max_sim_time": 7779600,
+    "max_sim_time": 7776000,
     "cpu_background_fraction": 0,
     "checkpoint_interval": 3600,
     "seed": 42,
@@ -52,7 +62,7 @@
   },
   "sha256": {
     "nodes.csv": "e9c0c779c69eaab497a6f692bcf770ac0606961d420cfe74356e223d62b1bbd7",
-    "tasks.csv": "7cdb63a5aab9387caafca0894aa765d5954b8f68ea6deaae4d1178f9491c2ca6",
-    "initial_placement.csv": "226098ec3f5014ff5435204bfbc7e9fd53ec7309df0107f30de145422a794543"
+    "tasks.csv": "cd6ae201c1d9bf1d1515e1fe75962550930f0bf92d7875864acfe3cca795715e",
+    "initial_placement.csv": "df10d2a67344de1e954048b95a4fd8510475e96da7ad81a0d707ca0c0cce179c"
   }
 }
