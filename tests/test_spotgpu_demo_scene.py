@@ -129,14 +129,14 @@ class SpotGpuVariantEquivalenceTests(unittest.TestCase):
     def test_the_six_variants_are_not_all_the_same_policy(self):
         # If every knob bundle collapsed to one behaviour, the decomposition would be
         # decoration. The demo scene separates at least three of them.
-        from vmagent.gpu.spotgpu import VARIANTS
+        from vmagent.gpu.spotgpu import ALIASES, VARIANTS, variant_override
         nodes = load_nodes(NODES)
         outcomes = {}
-        for name in sorted(VARIANTS):
+        for name in sorted(VARIANTS) + sorted(ALIASES):
             env = GpuSchedEnv(nodes, list(load_workload(TASKS)[0]), clock="fast",
                               queue_policy="backfill", seed=42,
                               measurement_window=[86400., 129600.], max_sim_time=400000.,
-                              spotgpu=VARIANTS[name])
+                              spotgpu=variant_override(name))
             summary = env.run("spotgpu")
             outcomes[name] = (summary["preemptions"], round(summary["reserved_gpu_ratio"], 9),
                               round(summary["mean_wait_sec_started"], 3))

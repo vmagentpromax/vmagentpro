@@ -1,14 +1,16 @@
-"""Check that the engine's SpotGPU knobs reproduce the five experiment policies exactly.
+"""Check that the engine's SpotGPU knobs reproduce the experiment policies exactly.
 
 `experiments/preemption_20261107/harness.py` built those policies by subclassing the
-engine and overriding three methods. `vmagent/gpu/spotgpu.py` says the same five are
+engine and overriding three methods. `vmagent/gpu/spotgpu.py` says the same are
 just points in a six-knob space. That claim is only worth anything if running the
 engine with the knob values gives the identical event trace, so this runs both sides
-on the same workload and diffs summary, records and events.
+on the same workload and diffs summary, records and events. All five canonical
+presets plus the two deprecated aliases (paper_cost, legacy_spotgpu) are checked,
+so the archived spellings stay proven bit-identical.
 
     python tools/verify_spotgpu_variants.py                       # 40k-task slice
     python tools/verify_spotgpu_variants.py --limit 119495        # full scenario F
-    python tools/verify_spotgpu_variants.py --variant paper_cost  # one of them
+    python tools/verify_spotgpu_variants.py --variant paper_cost  # one name, alias or not
 """
 import argparse
 import sys
@@ -22,7 +24,7 @@ sys.path.insert(0, str(REPO/"experiments/preemption_20261107"))
 
 from vmagent.gpu.contract import load_nodes, load_workload
 from vmagent.gpu.environment import GpuSchedEnv
-from vmagent.gpu.spotgpu import VARIANTS, resolve
+from vmagent.gpu.spotgpu import ALIASES, VARIANTS, resolve, variant_override
 from harness import ExperimentEnv
 
 
@@ -72,12 +74,12 @@ def main():
     tasks = load_workload(args.tasks)[0][:args.limit]
     settings = dict(clock="fast", queue_policy="backfill", seed=args.seed,
                     measurement_window=[0., 691200.], max_sim_time=4000000.)
-    wanted = args.variant or list(VARIANTS)
+    wanted = args.variant or list(VARIANTS) + list(ALIASES)
     failures = 0
     for name in wanted:
-        knobs = resolve(VARIANTS[name])
+        knobs = resolve(variant_override(name))
         reference = run(ExperimentEnv(nodes, list(tasks), variant=name, **settings), experiment=True)
-        candidate = run(GpuSchedEnv(nodes, list(tasks), spotgpu=VARIANTS[name], **settings))
+        candidate = run(GpuSchedEnv(nodes, list(tasks), spotgpu=variant_override(name), **settings))
         rows = list(diff(reference, candidate))
         failures += 1 if rows else 0
         summary = candidate["summary"]

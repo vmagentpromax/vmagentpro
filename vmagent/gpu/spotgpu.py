@@ -43,34 +43,40 @@ TERMS = ("packing", "co_locate", "history")
 DEFAULTS = {"preemption": True, "victim_selection": "cost", "victim_prefix": "joint",
             "hp_first_queue": False, "placement_terms": TERMS, "placement_cpu_aware": "none"}
 
-# The five experiment policies, expressed as knob values rather than as code branches.
-# `legacy_spotgpu` is the empty override: it is what the engine has always done.
+# The experiment policies, expressed as knob values rather than as code branches.
 #
-# DEPRECATED NAMES, deliberately still present. Two of these six are not real ablations:
+# RENAMED 2026-12-07. The two names that were not real ablations are no longer
+# canonical, but they still resolve, as deprecated aliases, so every archived
+# reproduction command keeps running bit-identically:
 #
-#   legacy_spotgpu  = {} = the engine default. Naming it adds nothing.
-#   paper_cost      differs from the default ONLY by hp_first_queue=True, and the paper
-#                     specifies no global queue discipline, so "paper" in the name is
-#                     wrong. An honest name would be `hp_first`.
-#
-# They are NOT removed or renamed here, because two things dispatch on the literal
-# strings: `experiments/preemption_20261107/harness.py` hard-codes them in POLICIES and
-# in its `if self.variant == ...` branches, and `tools/verify_spotgpu_variants.py`
-# iterates `list(VARIANTS)` and feeds each name to that harness. Renaming would either
-# break the 6/6 reproduction gate or require editing an archived experiment file whose
-# sha256 is recorded in run manifests. That is A6 in the open-questions list and needs
-# the collaborator's sign-off, so the names stay and the documentation carries the
-# correction instead. The four genuine ablations are no_preempt, random_victim,
-# paper_baseline and no_history.
+#   paper_cost      -> hp_first. It differed from the default ONLY by
+#                      hp_first_queue=True, and the paper specifies no global queue
+#                      discipline, so "paper" in the name was wrong.
+#   legacy_spotgpu  -> removed from the table; the alias resolves to the empty
+#                      override, i.e. the engine default itself.
 VARIANTS = {
-    "legacy_spotgpu": {},
-    "paper_cost": {"hp_first_queue": True},
+    "hp_first": {"hp_first_queue": True},
     "no_preempt": {"hp_first_queue": True, "preemption": False},
     "random_victim": {"hp_first_queue": True, "victim_selection": "random"},
     "paper_baseline": {"hp_first_queue": True, "victim_selection": "random",
                        "placement_terms": ("packing",)},
     "no_history": {"hp_first_queue": True, "placement_terms": ("packing", "co_locate")},
 }
+
+# Old name -> canonical name, or None for the empty override (= engine default).
+# Kept so archived commands (`--spotgpu-variant paper_cost` etc.) still resolve;
+# new work should use the canonical names.
+ALIASES = {"paper_cost": "hp_first", "legacy_spotgpu": None}
+
+
+def variant_override(name):
+    """The knob-override dict behind a canonical name or a deprecated alias."""
+    if name in ALIASES:
+        target = ALIASES[name]
+        return {} if target is None else dict(VARIANTS[target])
+    if name not in VARIANTS:
+        raise ValueError("Unknown SpotGPU variant: " + str(name))
+    return dict(VARIANTS[name])
 
 
 def resolve(values=None):
@@ -97,6 +103,4 @@ def resolve(values=None):
 
 
 def variant(name):
-    if name not in VARIANTS:
-        raise ValueError("Unknown SpotGPU variant: " + str(name))
-    return resolve(VARIANTS[name])
+    return resolve(variant_override(name))

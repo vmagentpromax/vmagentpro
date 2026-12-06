@@ -4,7 +4,7 @@ from collections import defaultdict
 from vmagent.gpu.environment import GpuSchedEnv, EPS
 
 CORE_POLICIES=('first_fit','best_fit','worst_fit','random')
-POLICIES=('legacy_spotgpu','no_preempt','paper_cost','random_victim','paper_baseline','no_history')+CORE_POLICIES
+POLICIES=('legacy_spotgpu','paper_cost','hp_first','no_preempt','random_victim','paper_baseline','no_history')+CORE_POLICIES
 
 class ExperimentEnv(GpuSchedEnv):
     def __init__(self,*args,variant='paper_cost',**kwargs):

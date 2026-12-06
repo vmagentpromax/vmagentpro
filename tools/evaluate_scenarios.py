@@ -30,7 +30,7 @@ def compare_case(job):
         options["migration"] = preset
     elif preset in ("preempt_on", "preempt_off", "random_victim"):
         policy = "spotgpu"
-        options["spotgpu"] = {**VARIANTS["paper_cost"], "preemption": preset != "preempt_off"}
+        options["spotgpu"] = {**VARIANTS["hp_first"], "preemption": preset != "preempt_off"}
         if preset == "random_victim":
             options["spotgpu"]["victim_selection"] = "random"
     else:

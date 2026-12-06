@@ -159,8 +159,8 @@ GPU 档位切换会配入不同的完整模板，优先级构成也会随之变�
 ```powershell
 python -m vmagent.gpu.run --scene 01_03 --migration none --output outputs/gpu/01_03_none
 python -m vmagent.gpu.run --scene 01_03 --migration cheap_multi
-python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant paper_cost --no-spotgpu-preemption --output outputs/gpu/02_04_off
-python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant paper_cost
+python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant hp_first --no-spotgpu-preemption --output outputs/gpu/02_04_off
+python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant hp_first
 python -m vmagent.gpu.run --scene 03_04 --policy best_fit
 python tools/evaluate_scenarios.py --only 01_01 01_02 01_03 01_04 --opening-hours 3 --out outputs/gpu/opening_baselines.csv
 python tools/evaluate_scenarios.py --workers 2 --out outputs/gpu/scenario_baselines.csv
@@ -182,7 +182,7 @@ GPU 和 CPU 占用从开窗开始积分，包含运行中的背景任务。正�
 
 首次启动等待等于事件日志中的首次启动时刻减去模拟提交时刻。300 秒启动率包含尚未启动的正式任务，P95 等待时间对已启动的正式任务计算。任务周转时间（JCT）等于 `finish_time_sec` 减去模拟提交时刻，仅对在仿真中完成的正式任务计算。
 
-固定 `paper_cost` 的其他配置，复跑开窗后的前 24 小时。`02_02` 开启抢占时，开窗背景任务被驱逐 6 次，`02_03` 被驱逐 1 次。两组关闭抢占时，背景驱逐次数均为 0。
+固定 `hp_first`（旧名 `paper_cost`，仍可用）的其他配置，复跑开窗后的前 24 小时。`02_02` 开启抢占时，开窗背景任务被驱逐 6 次，`02_03` 被驱逐 1 次。两组关闭抢占时，背景驱逐次数均为 0。
 
 ```powershell
 python tools/evaluate_scenarios.py --only 02_02 02_03 --opening-hours 24 --workers 2 --out outputs/gpu/window_start_preemption_validation.csv

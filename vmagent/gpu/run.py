@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, GpuSchedEnv, load_initial_placement, load_nodes, load_workload
 from .scenarios import DEFAULT_SCENE_ID, scenarios
-from .spotgpu import CPU_AWARE_MODES, VARIANTS as SPOTGPU_VARIANTS, VICTIM_PREFIXES, VICTIM_SELECTIONS
+from .spotgpu import ALIASES as SPOTGPU_ALIASES, CPU_AWARE_MODES, VARIANTS as SPOTGPU_VARIANTS, VICTIM_PREFIXES, VICTIM_SELECTIONS, variant_override
 
 
 def environment_stamp():
@@ -86,14 +86,14 @@ def main():
                         help="keep admitting other tasks while a plan is executing")
     parser.add_argument("--no-reserve-destination", action="store_false", dest="reserve_destination",
                         help="break before make: book the destination only when the move lands")
-    parser.add_argument("--spotgpu-variant", choices=sorted(SPOTGPU_VARIANTS), default=None,
-                        help="load one of the six experiment presets as a knob bundle; explicit "
-                             "--spotgpu-* flags below override it. Two names are deprecated but "
-                             "kept: 'legacy_spotgpu' is the empty override (= plain --policy "
-                             "spotgpu), and 'paper_cost' is a misnomer — it differs from the "
-                             "default only by hp_first_queue, a queue discipline the paper does "
-                             "not specify. Real ablations: no_preempt, random_victim, "
-                             "paper_baseline, no_history")
+    parser.add_argument("--spotgpu-variant", choices=sorted(SPOTGPU_VARIANTS) + sorted(SPOTGPU_ALIASES),
+                        default=None,
+                        help="load one of the five experiment presets as a knob bundle; explicit "
+                             "--spotgpu-* flags below override it. 'paper_cost' and "
+                             "'legacy_spotgpu' still resolve as deprecated aliases (to hp_first "
+                             "and to the plain default respectively) so archived reproduction "
+                             "commands keep working. Presets: hp_first, no_preempt, "
+                             "random_victim, paper_baseline, no_history")
     parser.add_argument("--spotgpu-victim-selection", choices=VICTIM_SELECTIONS, default=None)
     parser.add_argument("--spotgpu-victim-prefix", choices=VICTIM_PREFIXES, default=None,
                         help="'gpu' is OSDI'26's literal prefix test sum(G_t)>=G_hp; "
@@ -127,7 +127,7 @@ def main():
     for key, value in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, preset.get(key, value))
-    spotgpu = dict(SPOTGPU_VARIANTS[args.spotgpu_variant]) if args.spotgpu_variant else {}
+    spotgpu = variant_override(args.spotgpu_variant) if args.spotgpu_variant else {}
     for key, value in [("victim_selection", args.spotgpu_victim_selection),
                        ("victim_prefix", args.spotgpu_victim_prefix),
                        ("hp_first_queue", args.spotgpu_hp_first_queue or None),

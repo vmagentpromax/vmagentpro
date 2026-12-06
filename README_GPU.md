@@ -210,14 +210,15 @@ env.export("outputs/gpu/my-policy")
 命令行用法：
 
 ```bash
-python -m vmagent.gpu.run --policy spotgpu --spotgpu-variant paper_cost ... ^
+python -m vmagent.gpu.run --policy spotgpu --spotgpu-variant hp_first ... ^
   --spotgpu-victim-prefix gpu --spotgpu-cpu-aware sum
 ```
 
-`--spotgpu-variant` 先装入一组预设开关（`legacy_spotgpu` / `paper_cost` / `no_preempt` /
-`random_victim` / `paper_baseline` / `no_history`），后面的显式 `--spotgpu-*` 再逐项覆盖。
-这六个预设就是 `experiments/preemption_20261107/harness.py` 里那五个实验策略加原
-`spotgpu`；`tools/verify_spotgpu_variants.py` 逐字段核对过"开关组合 == 原来那份子类实现"。
+`--spotgpu-variant` 先装入一组预设开关（`hp_first` / `no_preempt` / `random_victim` /
+`paper_baseline` / `no_history`），后面的显式 `--spotgpu-*` 再逐项覆盖。
+旧名 `paper_cost` 与 `legacy_spotgpu` 仍作为**弃用别名**被接受（分别等于 `hp_first` 与
+默认值），归档报告里的复现命令因此逐字可跑；`tools/verify_spotgpu_variants.py`
+对全部五个正式名加两个别名逐字段核对过"开关组合 == harness 子类实现"。
 
 **为什么把论文字面读法做成非默认。** 论文的 `Σ G_t ≥ G_hp` 只提 GPU，但本引擎是建模 CPU 的：
 如果照字面只看 GPU 就停止驱逐，可能落到一个 CPU 根本放不下的节点。所以 `gpu` 选项**不会**允许超订，

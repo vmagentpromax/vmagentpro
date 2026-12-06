@@ -65,14 +65,15 @@ class ExperimentEnv(GpuSchedEnv):
 | `finalize_report.py` | 收集全部已完成运行并审计 provenance；追加实验后重跑 |
 | `write_scenario_readmes.py` | 为每个生成场景写详细、实测的 README |
 
-**六个命名变体**（`harness.py:7` 的 `POLICIES`）：
-`legacy_spotgpu`、`no_preempt`、`paper_cost`、`random_victim`、`paper_baseline`、`no_history`。
+**五个正式命名变体 + 两个弃用别名**（`harness.py:7` 的 `POLICIES`）：
+`hp_first`、`no_preempt`、`random_victim`、`paper_baseline`、`no_history`；
+旧名 `paper_cost`（= `hp_first`）与 `legacy_spotgpu`（= 空 override，即默认）仍可接受。
 
-其中两个名字**已弃用但仍保留**，原因见 `vmagent/gpu/spotgpu.py` 的 `VARIANTS` 上方注释：
-`legacy_spotgpu` 是空 override（等于默认），`paper_cost` 名不副实（只差 `hp_first_queue`，
-而论文没给全局队列纪律）。**不能在这里改名**：`harness.py` 用字面字符串分派
-（`if self.variant == 'legacy_spotgpu'` 等），而 `tools/verify_spotgpu_variants.py`
-遍历 `list(VARIANTS)` 并把每个名字喂给这个 harness。改名会打断 6/6 复现门。
+2026-12-07 改名：`paper_cost` 名不副实——它与默认只差 `hp_first_queue`，而论文没给
+全局队列纪律，诚实名是 `hp_first`；`legacy_spotgpu` 是空 override，名字本身没有信息。
+正式表 `VARIANTS` 已收敛，旧名以 `spotgpu.py` 的 `ALIASES` 解析——**归档报告里的复现
+命令不改一个字仍然可跑**，这是不编辑任何已记哈希归档文件的前提下能做到的最大收敛。
+`tools/verify_spotgpu_variants.py` 对 5 个正式名 + 2 个别名逐一核对 harness 侧与旋钮侧。
 
 ### `spotgpu_demo/` —— 已整体移出（2026-12-06）
 
