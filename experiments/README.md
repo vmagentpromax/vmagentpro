@@ -1,6 +1,6 @@
 # experiments/ —— 归档实验，不是生产代码
 
-这个目录下的两套脚本是**历史实验的现场记录**，与 `vmagent/gpu/` 的生产引擎分开存放。
+这个目录下的脚本是**历史实验的现场记录**，与 `vmagent/gpu/` 的生产引擎分开存放。
 读之前请先看下面这条警告，它会决定你能不能引用这里跑出来的数字。
 
 ---
@@ -29,7 +29,7 @@ class ExperimentEnv(GpuSchedEnv):
 
 ---
 
-## 两个子目录
+## 子目录与已移出的部分
 
 ### `preemption_20261107/` —— 只保留承重的两个文件
 
@@ -37,7 +37,7 @@ class ExperimentEnv(GpuSchedEnv):
 其余 11 个一次性脚本（`run_suite.py`、`build_scenarios.py`、`extract_real15d.py`、
 `scan_dataset.py`、`add_capacity_control.py`、`migrate_p0_strict_warmup.py`、`audit_warmup.py`、
 `validate_suite.py`、`report_all_scenarios.py`、`finalize_report.py`、`write_scenario_readmes.py`）
-已移到 `../../vmagentpro_旧场景备份/experiments_preemption_20261107/`，与它们操作的旧数据放在一起。
+已移出本仓库（不随仓库上传）。
 
 **为什么留这两个**：`tools/verify_spotgpu_variants.py`、`tools/audit_metric_derivations.py`、
 `tests/test_gpu_environment.py`、`tests/test_spotgpu_demo_scene.py` 四处
@@ -49,7 +49,7 @@ class ExperimentEnv(GpuSchedEnv):
 | `harness.py` | `ExperimentEnv`：六个命名变体的显式实现 + 事件派生指标（`evaluate()`）。**非冻结，见上** |
 | `test_harness.py` | harness 的自测（`unittest`，不由 pytest 发现） |
 
-移走的 11 个脚本各自的作用（历史参考，原件在备份目录）：
+移走的 11 个脚本各自的作用（历史参考，原件不随仓库上传）：
 
 | 脚本 | 作用 |
 |---|---|
@@ -76,30 +76,29 @@ class ExperimentEnv(GpuSchedEnv):
 
 ### `spotgpu_demo/` —— 已整体移出（2026-12-06）
 
-`build_demo_scene.py` 移到 `../../vmagentpro_旧场景备份/experiments_spotgpu_demo/`。
-它构造的 29 任务演示场景（3 台 XPU-A / 24 GPU / 5 HP + 24 LP）数据本来就在备份里，
-构造器与数据放在一起。没有任何代码 import 它，移走不影响测试与门。
+`build_demo_scene.py` 已移出本仓库（不随仓库上传）。
+它构造的 29 任务演示场景（3 台 XPU-A / 24 GPU / 5 HP + 24 LP）数据也不在仓库内。
+没有任何代码 import 它，移走不影响测试与门。
 
 它当年的用途：在小组会上演示抢占代价函数的作用
 （cost 选择 1,210.5 GPU·秒浪费 vs random 选择 9,906.1，8.2 倍）。
 
 ---
 
-## 两个 `build_scenarios.py` 同名不同物
+## `build_scenarios.py`：仓库内只有一份
 
 | 路径 | 行数 | 建什么 | 输出 |
 |---|---:|---|---|
-| `tools/build_scenarios.py` | 463 | **当前 12 个子场景**（碎片整理 4 + 抢占 4 + 强度 4） | `scenarios/01_defragmentation`、`scenarios/02_preemption`、`scenarios/03_intensity` |
-| `experiments/preemption_20261107/build_scenarios.py` | 177 | **旧十场景 P0–P9** | 外部备份里的十场景目录 |
+| `tools/build_scenarios.py` | 463 | **当前 12 个基准子场景**（碎片整理 4 + 抢占 4 + 强度 4） | `scenarios/01_defragmentation`、`scenarios/02_preemption`、`scenarios/03_intensity` |
 
-它们**不是重复实现，不能合并**（M28「脚本去重」在这一对上不适用）。名字相同只是历史遗留，
-容易让人跑错。要消除歧义应该改名而不是合并，但改名会动到归档实验的复现命令，
-所以本轮**只在文档里写明区别**，不改文件名。
+历史上 `experiments/preemption_20261107/` 里曾有一份同名脚本建旧十场景 P0–P9，
+2026-12-06 已移出仓库。两者不是重复实现（M28「脚本去重」在这一对上不适用）；
+现在仓库内只剩 `tools/` 这一份，不再有跑错同名脚本的歧义。
 
 跑当前场景用：
 
 ```bash
-python tools/build_scenarios.py --data D:/cluster-trace-gpu-v2026 --out outputs/scenarios_rebuilt
+python tools/build_scenarios.py --data /path/to/cluster-trace-gpu-v2026 --out outputs/scenarios_rebuilt
 ```
 
 需要 `duckdb`（`pip install duckdb`）；**跑现成场景不需要**，只用标准库。
@@ -111,7 +110,7 @@ python tools/build_scenarios.py --data D:/cluster-trace-gpu-v2026 --out outputs/
 两套脚本都通过 `tools/legacy_scenarios.py` 定位旧数据：
 
 ```
-默认：../vmagentpro_旧场景备份/场景/
+默认：仓库外的历史归档目录（新 clone 不存在）
 覆盖：环境变量 VMAGENTPRO_LEGACY_SCENES
 ```
 
@@ -125,6 +124,6 @@ python tools/build_scenarios.py --data D:/cluster-trace-gpu-v2026 --out outputs/
 
 - 这里的东西**不被 `vmagent/gpu/` import**，方向是单向的：`harness.py` → 引擎。
 - 唯一的例外是 `tools/verify_spotgpu_variants.py`，它**故意**同时 import 两侧来做对比。
-- 指标口径以 `vmagentpro调研与改进方案/01_现状梳理/调度策略全集与评价指标口径.md` 为准；
+- 指标公式由 `tools/verify_metric_formulas.py` 以 47 项断言钉住；
   `harness.evaluate()` 保有自己的 `percentile` 实现是**故意的**（归档结果记了它的哈希），
   一致性由测试钉住而不是靠合并。

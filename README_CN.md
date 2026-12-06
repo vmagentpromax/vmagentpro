@@ -15,8 +15,6 @@
 - [README_CN.md](README_CN.md)：本文件，中文使用指南（目录、输入格式、调度模型、输出、限制）
 - [README_GPU.md](README_GPU.md)：GPU 引擎**参考手册**（SpotGPU 六开关全表、迁移开关、网页界面、接入自己的策略、代码位置）
 - [场景索引](scenarios/00_INDEX.md)：当前 13 场景（12 基准 + `02_02_cold` 无预热对照）、原始数据来源与重建方式
-- `../vmagentpro调研与改进方案/01_现状梳理/`：系统级架构与契约、策略全集与指标口径的**权威描述**
-- `../vmagentpro准备工作/仓库结构与调度策略说明.md`：仓库结构 + 策略清单 + 每策略评价指标（2026-12-06）
 
 ---
 
@@ -66,23 +64,13 @@ vmagentpro/
 │  └─ 03_intensity/          GPU/CPU 强度 4 组（20 XPU-A + 10 H20）
 │     每组 4 个文件：nodes.csv / tasks.csv / initial_placement.csv / scenario.json
 ├─ tools/                    21 个脚本：场景生成、公式校验、核对门、历史复现
-├─ tests/                    104 项测试（pytest）
-├─ experiments/              归档实验，**非冻结**，先读 experiments/README.md
-│  ├─ preemption_20261107/   旧十场景 P0–P9 的脚本链（数据已移到仓库外）
-│  └─ spotgpu_demo/          29 任务演示场景构造器
-└─ outputs/                  运行产物，**整个目录 gitignored**
+├─ tests/                    105 项测试（pytest）
+└─ experiments/              归档实验，**非冻结**，先读 experiments/README.md
+   └─ preemption_20261107/   仅 harness.py + 自测（验证门承重件）
 ```
 
-仓库外的两个相关目录（不在 git 里）：
-
-| 目录 | 内容 |
-|---|---|
-| `../vmagentpro_旧场景备份/场景/` | 2026-11-29 重构前的旧九目录场景树。**历史复现脚本依赖它**，新 clone 没有 |
-| `../vmagentpro_outputs_archive/20261206/` | 本次整理移出的 42 项 outputs 产物（约 2.28 GB），含 27 份核对日志。见其 README |
-| `../vmagentpro准备工作/`、`../vmagentpro调研与改进方案/` | 中文交付文档与权威系统描述 |
-
-> 旧版场景数据与历史复现脚本不在本仓库内，位于上表所列的仓库外备份目录；
-> 本仓库只包含当前 13 个子场景与运行它们所需的代码。上游 VMAgent 代码保留在 git 历史中。
+> 历史复现（golden / 变体门）依赖不随仓库上传的历史归档；**新 clone 不需要任何外部依赖**
+> 即可运行全部 13 个子场景与 105 项测试。上游 VMAgent 代码保留在 git 历史中。
 
 ---
 
@@ -245,8 +233,7 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 > placement_cpu_aware: "sum"}` 这个**非默认**旋钮点上（32,000 条决策逐条全等）。
 
 **事后补救**是另一条正交轴：`--migration`（见 `README_GPU.md` §8.2）。
-**它不是论文 §4.1 的 IPC**，出处与差异见 `vmagent/gpu/migration.py` 头部与
-`../vmagentpro准备工作/仓库结构与调度策略说明.md`。
+**它不是论文 §4.1 的 IPC**，出处与差异见 `vmagent/gpu/migration.py` 头部。
 
 ### 5. 时钟
 

@@ -27,8 +27,7 @@ python -m vmagent.gpu.run --scene 02_01
 | **输入** | `nodes.csv`（每台节点一行：`server_id, cluster_id, gpu_spec_public, gpu_count, cpu_capacity_cores[, asw_id]`）、`tasks.csv`（每个 pod 一行：GPU/CPU 请求、到达时刻、服务时长、机型白名单、优先级…）、`initial_placement.csv`（`pod_id, server_id`，开窗第 0 秒的在运行布局）和 `scenario.json`（场景参数与来源） |
 | **输出** | `summary.json`（整局指标）、`tasks.csv`（每任务）、`events.csv`（每事件，带当时账本快照）、`resource_history.csv`、`nodes_final.csv`、`run_manifest.json`（含环境戳） |
 
-字段逐条含义、以及"哪些比率的分母是什么"见 [`README_GPU.md`](README_GPU.md) 与
-`vmagentpro调研与改进方案/01_现状梳理/` 下两份权威文档。
+字段逐条含义、以及"哪些比率的分母是什么"见 [`README_GPU.md`](README_GPU.md)。
 
 ## 有哪些策略
 
@@ -62,8 +61,7 @@ python -m vmagent.gpu.run --scene 02_01
 `best_fit`/`worst_fit`/`first_fit`/`random` 是经典启发式，无论文出处。
 论文 §4.1 自己的两个防碎片机制（IPC、拓扑感知分配）**均未实现**（M23 / M24）。
 
-完整清单、每个策略的目标函数与评价指标见
-[`../vmagentpro准备工作/仓库结构与调度策略说明.md`](../vmagentpro准备工作/仓库结构与调度策略说明.md)。
+六个开关的全表、默认值与代码位置见 [`README_GPU.md`](README_GPU.md)。
 
 ## 核对场景与指标
 

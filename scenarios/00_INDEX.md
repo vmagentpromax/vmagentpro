@@ -170,11 +170,11 @@ python tools/evaluate_scenarios.py --workers 2 --out outputs/gpu/scenario_baseli
 
 ```powershell
 python -m pip install duckdb
-python tools/build_scenarios.py --data 'D:/cluster-trace-gpu-v2026' --out outputs/scenarios_rebuilt
+python tools/build_scenarios.py --data '/path/to/cluster-trace-gpu-v2026' --out outputs/scenarios_rebuilt
 python -m unittest discover -s tests -p test_scenarios.py -v
 ```
 
-可用 `--preemption-archive` 指定冻结回放输入位置，当前机器上为 `D:/vmagent_scenarios_preemption_20261107` 或本机备份中的 `02_原始输入`。用 `--benchmark-archive` 指定包含碎片布局及首轮任务 Parquet 的 `01_场景数据与构建` 目录。
+可用 `--preemption-archive` 指定冻结回放输入位置（历史归档，不随仓库上传）。用 `--benchmark-archive` 指定包含碎片布局及首轮任务 Parquet 的 `01_场景数据与构建` 目录。
 
 ## 评测口径
 
