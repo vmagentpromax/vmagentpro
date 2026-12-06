@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from vmagent.gpu.compare import diff_summaries, format_diff
 from vmagent.gpu.run import make_environment
-from tools.legacy_scenarios import LEGACY_SCENARIOS
+from tools.legacy_scenarios import LEGACY_SCENARIOS, require_legacy_scenarios
 
 
 def load_golden(root):
@@ -83,6 +83,13 @@ def main():
     parser.add_argument("--record-replacement", action="store_true",
                         help="write each selected run's summary into --replacement-root")
     args = parser.parse_args()
+
+    # The golden references live in the external pre-2026-11-29 archive. Fail with one
+    # actionable message instead of a FileNotFoundError from deep inside a loader, but
+    # only when a default path is actually in use — explicit paths elsewhere are fine.
+    if any(str(p).startswith(str(LEGACY_SCENARIOS))
+           for p in (args.root, args.nodes, args.tasks, args.replacement_root)):
+        require_legacy_scenarios("verify_golden_runs.py")
 
     failures, started = [], time.monotonic()
     selected = [row for row in load_golden(args.root) if args.only in row[0]]

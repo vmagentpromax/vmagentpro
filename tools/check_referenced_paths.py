@@ -22,6 +22,7 @@ format placeholder or an ellipsis are counted as prose and skipped, because they
 people write about a path rather than a path.
 """
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -39,6 +40,13 @@ NOTES = [REPO.parent / "vmagentpro调研与改进方案", REPO.parent / "vmagent
 LIVE = ("场景/", "experiments/", "tools/", "tests/", "vmagent/")
 REMOVED = ("runs/", "docs/", "benchmark任务/", "基准表/")
 SKIP_DIR = re.compile(r"(\.git|__pycache__|node_modules|\.venv|outputs)[/\\]")
+# Directory names pruned *before* descending. SKIP_DIR above filters results after the
+# walk, which is too late: `root.rglob("*")` used to descend into a stale
+# `组会汇报/.build_20261109/node_modules` in the notes folder and raise FileNotFoundError
+# on a broken junction, so the gate crashed instead of reporting. A gate that cannot run
+# is not a gate. Build/scratch directories are added here for the same reason.
+SKIP_DIR_NAME = re.compile(r"(\.git|__pycache__|node_modules|\.venv|outputs|\.tmp|\.cache"
+                           r"|\.pytest_cache|\.slidep|\.build_.*)$")
 SKIP_FILE = re.compile(r"三指标数据评测工作文件_20261108|"
                        r"(run_manifest|provenance|verification_report|reproducibility_report)\.json$")
 CODE_TOKEN = re.compile(r'"((?:%s)[^"]*)"' % "|".join(re.escape(r) for r in LIVE + REMOVED))
@@ -53,13 +61,22 @@ def files(roots, suffixes):
     for root in roots:
         if not root.is_dir():
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in suffixes:
-                continue
-            rel = path.as_posix()
-            if SKIP_DIR.search(rel) or SKIP_FILE.search(rel):
-                continue
-            yield path
+        found = []
+        # os.walk with in-place pruning, not rglob: descending into a skipped directory
+        # is what crashed the gate, and filtering afterwards cannot undo that. os.walk
+        # also ignores unreadable directories by default and does not follow symlinks,
+        # so a broken junction in a notes folder is skipped rather than fatal.
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if not SKIP_DIR_NAME.match(d))
+            for name in filenames:
+                path = Path(dirpath)/name
+                if path.suffix.lower() not in suffixes:
+                    continue
+                rel = path.as_posix()
+                if SKIP_DIR.search(rel) or SKIP_FILE.search(rel):
+                    continue
+                found.append(path)
+        yield from sorted(found)
 
 
 def main():

@@ -32,7 +32,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from tools.legacy_scenarios import LEGACY_SCENARIOS
+from tools.legacy_scenarios import LEGACY_SCENARIOS, require_legacy_scenarios
 
 from vmagent.gpu.contract import load_initial_placement, load_nodes, load_workload
 from vmagent.gpu.environment import GpuSchedEnv
@@ -102,6 +102,9 @@ def main():
     parser.add_argument("--instance", default=None, help="only this S directory, e.g. S1")
     parser.add_argument("--output", type=Path, default=REPO/"outputs/benchmark_main_engine")
     args = parser.parse_args()
+
+    if str(args.candidates).startswith(str(LEGACY_SCENARIOS)):
+        require_legacy_scenarios("benchmark_runner.py")
 
     instances = sorted(p for candidate in sorted(Path(args.candidates).iterdir()) if candidate.is_dir()
                        for p in sorted(candidate.iterdir())
