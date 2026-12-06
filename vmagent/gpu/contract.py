@@ -55,9 +55,10 @@ def optional_label(row, key):
     return "" if text.lower() in ("", "nan", "none", "null") else text
 
 
-def read_records(path, key):
+def read_records(path, key, *, empty_csv_columns=()):
     path = Path(path)
     text = path.read_text(encoding="utf-8-sig")
+    allow_empty = False
     if path.suffix.lower() == ".json":
         data = json.loads(text)
         if not isinstance(data, (list, dict)):
@@ -65,11 +66,13 @@ def read_records(path, key):
         rows = data if isinstance(data, list) else data.get(key)
         metadata = data if isinstance(data, dict) else {}
     elif path.suffix.lower() == ".csv":
-        rows = list(csv.DictReader(io.StringIO(text)))
+        reader = csv.DictReader(io.StringIO(text))
+        rows = list(reader)
         metadata = {}
+        allow_empty = bool(empty_csv_columns) and set(empty_csv_columns).issubset(reader.fieldnames or ())
     else:
         raise ValueError("Only UTF-8 CSV and JSON inputs are supported")
-    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+    if not isinstance(rows, list) or (not rows and not allow_empty) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("{} must contain a nonempty list of records".format(key))
     return rows, metadata
 
@@ -125,9 +128,10 @@ def load_initial_placement(path):
     deliberately fragmented layout, and the engine's normal path re-derives placement
     from the policy, which would silently un-fragment the starting state and turn the
     experiment into a different one. Rows are `{pod_id, server_id}`; extra columns are
-    ignored so the benchmark's own files can be passed directly.
+    ignored so the benchmark's own files can be passed directly. A CSV with only
+    the placement header describes an empty cluster at t=0.
     """
-    rows, _ = read_records(path, "initial_pods")
+    rows, _ = read_records(path, "initial_pods", empty_csv_columns=("pod_id", "server_id"))
     result, seen = {}, set()
     for row in rows:
         pid = required(row, "pod_id")
@@ -136,8 +140,6 @@ def load_initial_placement(path):
             raise ValueError("Duplicate pod_id in initial placement: " + pid)
         seen.add(pid)
         result[pid] = sid
-    if not result:
-        raise ValueError("initial placement must not be empty")
     return result
 
 

@@ -1,0 +1,62 @@
+{
+  "schema_version": 4,
+  "id": "02_02_cold",
+  "name": "02-02的无预热版本",
+  "method": "沿用 02_02 的仿真节点和正式到达，从空集群开始测量。",
+  "inputs": {
+    "nodes": "nodes.csv",
+    "tasks": "tasks.csv",
+    "initial_placement": "initial_placement.csv"
+  },
+  "node_selection": "从连续观测选出的30台 8卡224核 H20 按 server_id 取前19台；保留30台源池的正式到达压力。",
+  "source_sha256": {
+    "P7_real_H20_15d": {
+      "nodes.csv": "0718fd5e5a92388ca5b41581a95a18c036546bfb31cb344954dab8daca6cb667",
+      "tasks.csv": "2cc68641a0ca800347b8a267a7c79d1109ba3eec77ddc2df7ad99a26694ebb7e"
+    }
+  },
+  "node_count": 19,
+  "node_models": {
+    "H20": 19
+  },
+  "background_tasks": 0,
+  "initially_placed_tasks": 0,
+  "arrival_tasks": 119000,
+  "background_selection": {
+    "mode": "empty_cluster"
+  },
+  "background_gpu_priority_counts": {},
+  "gpu_arrival_tasks": 6543,
+  "arrival_generation_counts": {
+    "first_observed_hour_hash": 119000
+  },
+  "task_duration_sources": {
+    "pod_model_request_matched_median_execution_span": 6543,
+    "presence_span_proxy": 112457
+  },
+  "offered_load_ratio": {
+    "gpu": 0.6645025737481915,
+    "cpu": 0.7092824114992056
+  },
+  "offered_gpu_ratio_by_model": {
+    "H20": 0.6645025737481915
+  },
+  "run": {
+    "clock": "fast",
+    "queue_policy": "backfill",
+    "measurement_start_seconds": 0,
+    "measurement_seconds": 691200,
+    "max_sim_time": 7776000,
+    "cpu_background_fraction": 0,
+    "checkpoint_interval": 3600,
+    "seed": 42,
+    "policy": "spotgpu",
+    "migration": "none",
+    "migration_max_total_moves": 80
+  },
+  "sha256": {
+    "nodes.csv": "2b96c79e22ef78e43dfacfd25d38425d26de0da54f48b318c0044834812ff5d4",
+    "tasks.csv": "f503ce154776a36caaf512bb3cd0ae25dd977f19d8e1e04d75cdbc06d570353b",
+    "initial_placement.csv": "42f74f1d5b5355db9ff3a89f486c85bf4914af6edf8b42bf549d5842d44a39d9"
+  }
+}

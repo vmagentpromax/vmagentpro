@@ -96,7 +96,7 @@ def main():
         parser.error("--opening-hours must be positive")
     jobs = []
     for path in sorted(args.root.glob("*/*/scenario.json")):
-        key = path.parent.name[:5]
+        key = json.loads(path.read_text(encoding="utf-8"))["id"]
         if args.only and key not in args.only:
             continue
         if key.startswith("01"):

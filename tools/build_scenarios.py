@@ -167,14 +167,14 @@ def work(task, resource, submit=None):
 
 
 def write_scene(out, slug, name, nodes, background, arrivals, placement, selection, sources, method,
-                *, background_audit=None, **options):
+                *, scene_id=None, background_audit=None, **options):
     folder = out / slug
     folder.mkdir(parents=True, exist_ok=True)
     tasks = sorted([*background, *arrivals], key=lambda row: (row["submit_time_sec"], row["pod_id"]))
     if len({row["pod_id"] for row in tasks}) != len(tasks) or not 100000 <= len(arrivals) <= 135000:
         raise ValueError(f"Invalid sequence size or duplicate ID in {slug}: {len(arrivals)}")
     placed_ids = {item["pod_id"] for item in placement}
-    if (not placement or len(placed_ids) != len(placement)
+    if (len(placed_ids) != len(placement)
             or placed_ids != {task["pod_id"] for task in background}
             or any(task["submit_time_sec"] != 0 or task["service_sec"] <= 0 for task in background)):
         raise ValueError(f"Invalid initial placement in {slug}")
@@ -199,7 +199,7 @@ def write_scene(out, slug, name, nodes, background, arrivals, placement, selecti
     files = {key: filename for key, filename in (("nodes", "nodes.csv"), ("tasks", "tasks.csv"),
                                                  ("initial_placement", "initial_placement.csv"))}
     manifest = {
-        "schema_version": 4, "id": folder.name[:5], "name": name, "method": method,
+        "schema_version": 4, "id": scene_id or folder.name[:5], "name": name, "method": method,
         "inputs": files, "node_selection": selection, "source_sha256": sources,
         "node_count": len(nodes), "node_models": dict(sorted(Counter(n["gpu_spec_public"] for n in nodes).items())),
         "background_tasks": len(background), "initially_placed_tasks": len(placement), "arrival_tasks": len(arrivals),
@@ -290,6 +290,10 @@ def preemption(out, archive, f, f_candidates, f_background, db, raw):
                     {folder: hashes}, "保留源池前8天全部 GPU 到达，CPU-only 按时间等距抽样。"
                     "开窗背景留在观测原机，预先冻结放置。",
                     background_audit=checks, policy="spotgpu")
+        if sid == "02_02_h20_capacity":
+            write_scene(out, "02_preemption/02_02_cold", "02-02的无预热版本", targets, [], tasks, [],
+                        text, {folder: hashes}, "沿用 02_02 的仿真节点和正式到达，从空集群开始测量。",
+                        scene_id="02_02_cold", background_audit={"mode": "empty_cluster"}, policy="spotgpu")
 
     short_boundary = [task for task in boundary if task["gpu_request"] > 0 and task["service_sec"] <= DAY]
     short_ids = {task["pod_id"] for task in short_boundary}

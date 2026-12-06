@@ -7,7 +7,7 @@
 
 它保留原版 VMAgent 的代码结构，同时新增了一套面向 **H20 GPU + CPU** 的定时资源调度环境。与只做 CPU/内存/NUMA 的原始模拟器不同，这套环境按任务真实的 `submit_time_sec` 到达，按 `service_sec` 完成，并在同一台服务器上同时检查 GPU 与 CPU 余量。
 
-> 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 12 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](scenarios/00_INDEX.md)。
+> 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 13 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](scenarios/00_INDEX.md)。
 
 相关文档（三份 README 分工，不重复）：
 
@@ -60,7 +60,7 @@ vmagentpro/
 │  ├─ dashboard.py static/   本机网页服务与前端
 │  ├─ scenarios.py           从 scenarios/*/*/scenario.json 读内置场景清单
 │  └─ spotgpu.py             SpotGPU 六个开关的登记表与默认值
-├─ scenarios/                  00_INDEX.md 和 12 个子场景（2026-12-06 前名为 场景/）
+├─ scenarios/                  00_INDEX.md 和 13 个子场景（2026-12-06 前名为 场景/）
 │  ├─ 01_defragmentation/    碎片整理 4 组（100 台 H20）
 │  ├─ 02_preemption/         抢占 4 组（19–30 台）
 │  └─ 03_intensity/          GPU/CPU 强度 4 组（20 XPU-A + 10 H20）

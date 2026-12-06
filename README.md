@@ -18,7 +18,7 @@ python -m vmagent.gpu.run --scene 02_01
 
 不需要 numpy / pandas / torch / gym / TensorFlow；推荐 Python 3.11，最低 3.8。
 
-当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，共 12 组，每组约 12 万条正式到达。选机、开窗背景、时间重建及对照命令见[场景索引](scenarios/00_INDEX.md)。
+当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，含 12 个基准场景及 `02_02_cold` 无预热对照，每组约 12 万条正式到达。选机、开窗背景、时间重建及对照命令见[场景索引](scenarios/00_INDEX.md)。
 
 ## 输入与输出
 

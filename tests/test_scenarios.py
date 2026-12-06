@@ -4,6 +4,7 @@ import hashlib
 import json
 import unittest
 from collections import Counter
+from itertools import zip_longest
 
 from vmagent.gpu.dashboard import dataset_catalog
 from vmagent.gpu.run import make_environment
@@ -20,8 +21,8 @@ class NumberedScenarioTests(unittest.TestCase):
         }
 
     def test_catalog_inputs_and_common_headers(self):
-        self.assertEqual([f"{group:02}_{case:02}" for group in range(1, 4) for case in range(1, 5)],
-                         list(self.entries))
+        base_ids = [f"{group:02}_{case:02}" for group in range(1, 4) for case in range(1, 5)]
+        self.assertCountEqual(base_ids + ["02_02_cold"], self.entries)
         for item in dataset_catalog():
             self.assertTrue(item["available"], item["missing_files"])
         for kind in ("nodes", "tasks", "initial_placement"):
@@ -37,7 +38,10 @@ class NumberedScenarioTests(unittest.TestCase):
                 self.assertTrue(117000 <= manifest["arrival_tasks"] <= 123000)
                 self.assertEqual(0, manifest["run"]["measurement_start_seconds"])
                 self.assertEqual(8 * 86400, manifest["run"]["measurement_seconds"])
-                self.assertGreater(manifest["initially_placed_tasks"], 0)
+                if key == "02_02_cold":
+                    self.assertEqual(0, manifest["initially_placed_tasks"])
+                else:
+                    self.assertGreater(manifest["initially_placed_tasks"], 0)
                 self.assertEqual(manifest["background_tasks"], manifest["initially_placed_tasks"])
 
     def test_background_tasks_are_placed_and_have_a_priority_at_opening(self):
@@ -54,8 +58,10 @@ class NumberedScenarioTests(unittest.TestCase):
                             self.assertEqual(0, float(row["submit_time_sec"]))
                             opening[row["pod_id"]] = row
                 manifest = self.manifests[key]
-                self.assertEqual(roles, {"initial_background": manifest["background_tasks"],
-                                         "formal_arrival": manifest["arrival_tasks"]})
+                expected_roles = {"formal_arrival": manifest["arrival_tasks"]}
+                if manifest["background_tasks"]:
+                    expected_roles["initial_background"] = manifest["background_tasks"]
+                self.assertEqual(roles, expected_roles)
                 self.assertEqual(manifest["arrival_tasks"], sum(manifest["arrival_generation_counts"].values()))
                 self.assertEqual(placed_ids, set(opening))
                 self.assertTrue(all(row["priority_class"] in {"HP", "LP", "Other"} for row in opening.values()))
@@ -83,6 +89,22 @@ class NumberedScenarioTests(unittest.TestCase):
         self.assertEqual({"XPU-D": 30}, xpud["node_models"])
         self.assertEqual(3, len({m["sha256"]["nodes.csv"] for m in (f, h20, xpud, burst)}))
         self.assertIn("P2_burst", burst["source_sha256"])
+
+    def test_02_02_cold_starts_empty_with_the_same_formal_arrivals(self):
+        base, cold = self.entries["02_02"], self.entries["02_02_cold"]
+        self.assertEqual(base["nodes"].read_bytes(), cold["nodes"].read_bytes())
+        self.assertEqual(base["run"], cold["run"])
+        with base["tasks"].open(encoding="utf-8", newline="") as source:
+            with cold["tasks"].open(encoding="utf-8", newline="") as target:
+                arrivals = (row for row in csv.DictReader(source) if row["task_role"] == "formal_arrival")
+                for expected, actual in zip_longest(arrivals, csv.DictReader(target)):
+                    self.assertEqual(expected, actual)
+        env, _ = make_environment(cold["nodes"], cold["tasks"], cold["initial_placement"],
+                                  clock="fast", measurement_window=[0, 691200])
+        env.reset()
+        self.assertFalse(env.running)
+        self.assertEqual(env.total_gpu, sum(env.free_gpu))
+        self.assertEqual(env.total_cpu, sum(env.free_cpu))
 
     def test_intensity_levels_use_same_slots_and_near_capacity_pressure(self):
         quotas = []
