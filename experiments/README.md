@@ -89,7 +89,7 @@ class ExperimentEnv(GpuSchedEnv):
 
 | 路径 | 行数 | 建什么 | 输出 |
 |---|---:|---|---|
-| `tools/build_scenarios.py` | 463 | **当前 12 个子场景**（碎片整理 4 + 抢占 4 + 强度 4） | `场景/01_defragmentation`、`场景/02_preemption`、`场景/03_intensity` |
+| `tools/build_scenarios.py` | 463 | **当前 12 个子场景**（碎片整理 4 + 抢占 4 + 强度 4） | `scenarios/01_defragmentation`、`scenarios/02_preemption`、`scenarios/03_intensity` |
 | `experiments/preemption_20261107/build_scenarios.py` | 177 | **旧十场景 P0–P9** | 外部备份里的十场景目录 |
 
 它们**不是重复实现，不能合并**（M28「脚本去重」在这一对上不适用）。名字相同只是历史遗留，

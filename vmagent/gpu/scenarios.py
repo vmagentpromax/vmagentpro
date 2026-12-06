@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SCENARIO_ROOT = ROOT / "场景"
+SCENARIO_ROOT = ROOT / "scenarios"
 DEFAULT_SCENE_ID = "03_01"
 DEFAULT_SCENE_DIR = SCENARIO_ROOT / "03_intensity/03_01_low_gpu_low_cpu"
 

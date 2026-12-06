@@ -1,6 +1,6 @@
 # VMAgentPro GPU 引擎参考手册
 
-内置场景包括碎片整理、抢占和 GPU/CPU 强度三类，每组约 12 万条正式到达。选机依据、统一时间口径和复跑命令见[场景索引](场景/00_场景索引.md)。
+内置场景包括碎片整理、抢占和 GPU/CPU 强度三类，每组约 12 万条正式到达。选机依据、统一时间口径和复跑命令见[场景索引](scenarios/00_INDEX.md)。
 ## 1. 引擎是怎么改出来的（已迁出）
 
 本节原为「本次主要修改了什么」的六步变更说明，属**改动说明体裁**，2026-12-06 迁至
@@ -78,7 +78,7 @@ python -m vmagent.gpu.dashboard --port 8766
 3. 点击“开始实验”。运行后下载汇总、任务明细及事件日志。
 4. 碎片整理可在 01_02 或 01_03 上分别关闭和开启多步迁移。若要单独测量抢占影响，按场景索引在命令行固定 SpotGPU 配置并切换抢占开关。
 
-编号、各子场景的目的与逐条构造规则见[场景索引](场景/00_场景索引.md)。
+编号、各子场景的目的与逐条构造规则见[场景索引](scenarios/00_INDEX.md)。
 
 ## 4. 数据如何上传 / 导入
 
@@ -271,7 +271,7 @@ python -m unittest discover -s tests -q
 python tools/verify_metric_formulas.py
 ```
 
-测试覆盖场景输入校验、相同服务器与小时配额、碎片迁移和 HP/LP 抢占。旧基准与复现入口见[场景索引](场景/00_场景索引.md)。
+测试覆盖场景输入校验、相同服务器与小时配额、碎片迁移和 HP/LP 抢占。旧基准与复现入口见[场景索引](scenarios/00_INDEX.md)。
 
 ## 10. 常见问题
 
@@ -329,6 +329,6 @@ tests/test_gpu_matrix.py      并行矩阵与串行结果逐字段一致性
 tests/test_spotgpu_demo_scene.py 抢占演示场景的行为契约
 tests/test_request_scenes.py  场景构建与指标口径（需要 numpy/pandas，缺了就跳过）
 experiments/spotgpu_demo/     演示场景构建脚本
-场景/00_场景索引.md             场景编号、统一输入、来源和复跑方法
+scenarios/00_INDEX.md             场景编号、统一输入、来源和复跑方法
 README_GPU.md                本文：修改步骤与详细使用说明
 ```

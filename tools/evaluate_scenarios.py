@@ -86,7 +86,7 @@ def compare_case(job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=ROOT / "场景")
+    parser.add_argument("--root", type=Path, default=ROOT / "scenarios")
     parser.add_argument("--only", nargs="+")
     parser.add_argument("--opening-hours", type=float, help="optional measured prefix for opening-wave checks")
     parser.add_argument("--workers", type=int, default=2)

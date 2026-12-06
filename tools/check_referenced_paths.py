@@ -58,7 +58,10 @@ NOTES = [REPO.parent / "vmagentpro调研与改进方案", REPO.parent / "vmagent
 # are counted as history: the change log and the superseded plans mention `runs/` and
 # `benchmark任务/` on purpose, and calling that a dangling reference would make the command
 # red for the wrong reason.
-LIVE = ("场景/", "experiments/", "tools/", "tests/", "vmagent/")
+# "scenarios/" is the live tree (renamed from 场景/ on 2026-12-06); "场景/" is kept as a
+# live prefix too because historical documents and the backup tree still use it, and the
+# fallback below resolves those against LEGACY_SCENARIOS. Both must stay recognised.
+LIVE = ("scenarios/", "场景/", "experiments/", "tools/", "tests/", "vmagent/")
 REMOVED = ("runs/", "docs/", "benchmark任务/", "基准表/")
 SKIP_DIR = re.compile(r"(\.git|__pycache__|node_modules|\.venv|outputs)[/\\]")
 # Directory names pruned *before* descending. SKIP_DIR above filters results after the
@@ -168,7 +171,7 @@ def main():
             # in prose that is deliberately historical, and about paths relative to the note
             # folder itself. Only the scenario tree is a live contract here: that is what the
             # 2026-11-23 move changed, and it is what a reader is meant to be able to open.
-            if not token.startswith("场景/"):
+            if not token.startswith(("场景/", "scenarios/")):
                 prose += 1
                 continue
             consider(path, token, "prose")

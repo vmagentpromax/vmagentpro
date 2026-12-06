@@ -1,7 +1,8 @@
 """Locate the pre-renumbering data for historical reproduction scripts.
 
 The 2026-11-29 scenario rebuild replaced the old nine-directory tree with twelve
-sub-scenarios under `场景/01_defragmentation`, `场景/02_preemption` and `场景/03_intensity`.
+sub-scenarios under `scenarios/01_defragmentation`, `scenarios/02_preemption` and
+`scenarios/03_intensity` (the tree was named 场景/ before 2026-12-06).
 The old tree
 was moved OUT of the repository to a sibling folder, so it is not in git: a fresh clone
 does not have it.

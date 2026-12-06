@@ -7,14 +7,14 @@
 
 它保留原版 VMAgent 的代码结构，同时新增了一套面向 **H20 GPU + CPU** 的定时资源调度环境。与只做 CPU/内存/NUMA 的原始模拟器不同，这套环境按任务真实的 `submit_time_sec` 到达，按 `service_sec` 完成，并在同一台服务器上同时检查 GPU 与 CPU 余量。
 
-> 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 12 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](场景/00_场景索引.md)。
+> 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 12 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](scenarios/00_INDEX.md)。
 
 相关文档（三份 README 分工，不重复）：
 
 - [README.md](README.md)：仓库首页，30 秒跑起来 + 策略分类 + 核对命令
 - [README_CN.md](README_CN.md)：本文件，中文使用指南（目录、输入格式、调度模型、输出、限制）
 - [README_GPU.md](README_GPU.md)：GPU 引擎**参考手册**（SpotGPU 六开关全表、迁移开关、网页界面、接入自己的策略、代码位置）
-- [场景索引](场景/00_场景索引.md)：当前 12 场景、原始数据来源与重建方式
+- [场景索引](scenarios/00_INDEX.md)：当前 12 场景、原始数据来源与重建方式
 - `../vmagentpro调研与改进方案/01_现状梳理/`：系统级架构与契约、策略全集与指标口径的**权威描述**
 - `../vmagentpro准备工作/仓库结构与调度策略说明.md`：仓库结构 + 策略清单 + 每策略评价指标（2026-12-06）
 
@@ -58,9 +58,9 @@ vmagentpro/
 │  ├─ environment.py         编排层：状态机 + 三个输出面
 │  ├─ run.py matrix.py compare.py    命令行入口 / 并行策略矩阵 / 容差对比
 │  ├─ dashboard.py static/   本机网页服务与前端
-│  ├─ scenarios.py           从 场景/*/*/scenario.json 读内置场景清单
+│  ├─ scenarios.py           从 scenarios/*/*/scenario.json 读内置场景清单
 │  └─ spotgpu.py             SpotGPU 六个开关的登记表与默认值
-├─ 场景/                     00_场景索引.md 和 12 个子场景（唯一中文目录名）
+├─ scenarios/                  00_INDEX.md 和 12 个子场景（2026-12-06 前名为 场景/）
 │  ├─ 01_defragmentation/    碎片整理 4 组（100 台 H20）
 │  ├─ 02_preemption/         抢占 4 组（19–30 台）
 │  └─ 03_intensity/          GPU/CPU 强度 4 组（20 XPU-A + 10 H20）
@@ -87,9 +87,11 @@ vmagentpro/
 > 改动只有 17 行；这不是历史重写，`git checkout 1ffabd6 -- schedvis/` 随时取回，
 > 其中值得抄的设计已逐条留档在 `README_GPU.md` §8.3 指向的那份清单里。
 >
-> **`场景/` 是唯一保留中文名的目录**，因为它是 `tools/check_referenced_paths.py` 的活路径契约锚点
-> （`token.startswith("场景/")`），也是 `.gitattributes` 里两条 `eol=lf` 规则的前缀。
-> 改它要同步动这两处加数百处文档引用，所以本轮不改。
+> **场景目录 2026-12-06 由 `场景/` 改名为 `scenarios/`**，索引由 `00_场景索引.md` 改为 `00_INDEX.md`，
+> 至此仓库内所有目录与文件名均为英文。改名只动路径不动内容：`scenario.json` 的 `id`（如 `02_01`）
+> 与目录名解耦，`--scene` 命令不变；CSV 字节不变，`.gitattributes` 的 `eol=lf` 规则同步换前缀。
+> **历史文档里指向旧树（`场景/01_五场景A_E`、`场景/02_主场景F` 等）的引用保持原样**——
+> 它们描述的是 `../vmagentpro_旧场景备份/` 里的备份，路径门靠 `场景/` 前缀把它们解析到备份。
 
 ---
 
@@ -272,7 +274,7 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 
 ## 七、场景设计及对照
 
-01 扩展 S1–S4 的碎片布局与到达波次；02 在 F/P2 和独立 H20、XPU-D 窗口上对照抢占；03 固定 F 的到达时刻与机型，交叉校准 GPU、CPU 压力档。每组约 12 万条正式到达。服务器、输入字段、开窗背景与构造公式见[场景索引](场景/00_场景索引.md)。
+01 扩展 S1–S4 的碎片布局与到达波次；02 在 F/P2 和独立 H20、XPU-D 窗口上对照抢占；03 固定 F 的到达时刻与机型，交叉校准 GPU、CPU 压力档。每组约 12 万条正式到达。服务器、输入字段、开窗背景与构造公式见[场景索引](scenarios/00_INDEX.md)。
 
 ## 八、输出文件怎么看
 
@@ -312,7 +314,7 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 看 `tasks.csv` 的 `rejection_reason`。单任务必须能放进一台节点，不能只看 20 台的总容量。
 
 **在哪查看场景编号和复现命令**
-见[场景索引](场景/00_场景索引.md)。
+见[场景索引](scenarios/00_INDEX.md)。
 
 **为什么 fast 和 realtime 结果略有差异**
 fast 使用精确事件时刻；realtime 包含线程唤醒、调度计算和系统计时粒度，短任务会有毫秒级差异。
@@ -330,7 +332,7 @@ python tools/verify_metric_formulas.py
 python -m vmagent.gpu.run --scene 01_02
 ```
 
-从原始 Parquet 重建整套输入的命令见[场景索引](场景/00_场景索引.md)。
+从原始 Parquet 重建整套输入的命令见[场景索引](scenarios/00_INDEX.md)。
 
 ## 十一、已知限制
 
