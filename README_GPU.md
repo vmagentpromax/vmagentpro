@@ -1,14 +1,9 @@
 # VMAgentPro GPU 引擎参考手册
 
 内置场景包括碎片整理、抢占和 GPU/CPU 强度三类，每组约 12 万条正式到达。选机依据、统一时间口径和复跑命令见[场景索引](scenarios/00_INDEX.md)。
-## 1. 引擎是怎么改出来的（已迁出）
+## 1. 本文范围
 
-本节原为「本次主要修改了什么」的六步变更说明，属**改动说明体裁**，2026-12-06 迁至
-`../vmagentpro准备工作/引擎改动步骤说明_原README_GPU第1节.md`（正文未改写，顶部加时效性提示
-逐条列出已失效项，例如它写的「20 台合计 160 GPU / 3,840 核」是旧场景 A 的池，不是当前 12 场景）。
-
-**本文现在的定位是 GPU 引擎参考手册**：开关全表、输入字段、可视化、接入自己的策略、代码位置。
-当前系统的权威描述在 `../vmagentpro调研与改进方案/01_现状梳理/` 下两份文档。
+GPU 引擎参考手册：SpotGPU 六开关全表、迁移开关、输入字段、网页界面、接入自己的策略、代码位置。
 
 ## 2. 启动前准备
 
@@ -42,12 +37,7 @@ python --version
 | 起不来 | 打印原因并 `pause`，不会静默失败 |
 
 也可以带参数：`launcher.bat dashboard`（与不带参数完全相同，给旧脚本和快捷方式用）。
-`打开前端.bat`、`启动器.bat`、`start_dashboard.bat` 曾经只是**一行转调 `launcher.bat` 的壳**，2026-11-23 已删除（桌面上没有快捷方式指向它们，`git checkout HEAD~1 -- <名字>` 随时取回），现在已有的快捷方式继续能用；启动逻辑（解释器选择、端口探测、等待、报错文案）只在 `launcher.bat` 里有一份。
-
-> 以前这个启动器还有一个选项 [2] 去开原版 VMAgent 的 SchedVis 前端。**那条路已经不存在了**：
-> 上游那半棵树在 2026-11-22 被移除（§8.3）。要说明的是，SchedVis 本来也**读不到本项目任何一个
-> GPU 结果**——它只 `pickle.load` 原版 CPU/MEM 双 NUMA 环境的轨迹，数据模型里没有 GPU、卡型、
-> 优先级，也没有"谁被驱逐、谁被搬走"。所以摘掉它没有损失任何能力，只是少了一个误导。
+启动逻辑（解释器选择、端口探测、等待、报错文案）只在 `launcher.bat` 里有一份。
 
 > `.bat` 文件内容必须保持纯 ASCII——cmd.exe 按 ANSI 代码页读取，文件里出现非 ASCII 字节会把解析器打断在半行上。文件名用中文没问题，文件内容不行。**这个文件也不要经由 shell 的 here-doc 重写**：丢弃输出的重定向目标会被改写成"一个不存在的目录"，表现为每次运行都打印一行"系统找不到指定的路径"。
 
@@ -197,35 +187,12 @@ env.export("outputs/gpu/my-policy")
 
 旧 `vmagent/train.py` 的网络维度和经验回放依赖旧状态接口；该文件与整个 RL 训练侧已在 2026-11-22 移出工作树（§8.3）。若后续接入 DQN/PPO/SAC，需要重新适配网络输入、N 个动作、掩码、终止转移和奖励并重新训练，不能用原 NUMA 模型权重直接评估 H20 场景——需要参考时按 §8.3 的命令从 git 历史里取回。
 
-## 8.3 与上游 VMAgent 的关系：那半棵树去哪了（2026-11-22）
+## 8.3 上游与许可
 
-本仓库脱胎于 https://github.com/mail-ecnu/VMAgent （基线提交 `1ffabd6`）。在删之前，我们对上游已发布代码的**实质改动只有 17 行**（`.gitignore` +12、`README.md` +5），其余全是新增。
+本仓库基于 [mail-ecnu/VMAgent](https://github.com/mail-ecnu/VMAgent)（基线提交 `1ffabd6`），
+新增独立的 GPU/CPU 时序调度引擎。上游的 CPU/NUMA 强化学习侧代码保留在 git 历史中，不在当前工作树。
+许可见 `LICENSE`。
 
-现在**上游那半棵树已从工作树移除**，因为它是 CPU/内存 + NUMA 的强化学习那套，与本项目要做的事情（阿里 ASI trace 上的 GPU/CPU 时序资源调度仿真）已经不相交，留着只会让人以为这里有两套可用的系统。移除的内容：
-
-| 路径 | 原来是什么 |
-|---|---|
-| `schedvis/` | 上游自带的 Dash 前端（CPU/MEM 双 NUMA 视图，1,701 行）。只能吃它自己那个环境的 pickle 轨迹，**一个 GPU 结果都画不出来** |
-| `schedgym/`、`vmagent/schedgym/` | 上游的 CPU/NUMA  gym 环境（无时钟、无等待队列、放不下就结束 episode，`reward()` 恒为 1）；含我们加的 4 行导入垫片 `schedgym/gpu_env.py` |
-| `vmagent/{learners,modules,components,controllers,config,data,utils}`、`vmagent/{train,test,baselines}.py` | 强化学习训练侧（DQN/PPO/SAC/Qmix、回放、控制器）与上游自带的华为数据集 |
-| `docs/source/`、`docs/{Makefile,make.bat,requirements.docs.txt}` | 上游 sphinx 文档（讲的就是上面那些） |
-| `conda_env.yml`、`require_sched.txt`、`setup.py` | 上游训练环境依赖清单（`numpy==1.16.5`、`gym==0.10.9` 等）与打包脚本 |
-
-**没有删的**：`LICENSE`、`.gitignore`、`场景/05_场景构建与选型/server_selection/`（我们自己的场景构建脚本与数据）；`README.md` 改成本仓库的首页说明。
-
-**这只是一次普通提交，不是历史重写**——111 个文件全在 git 里，随时取回：
-
-```bash
-git show 1ffabd6:schedvis/dashboard/callbacks.py      # 看某个文件原文
-git checkout 1ffabd6 -- schedvis/ vmagent/config/     # 整目录取回工作树
-```
-
-删之前把里面**值得抄的设计**逐条抄成了一份清单（含每个文件的路径与行号、搬过来对应哪个待办编号）：
-`vmagentpro调研与改进方案/02_外部调研/原版VMAgent可借鉴点_删除前逐条抄下的清单.md`。
-其中最有价值的三条：SchedVis 的"两条轨迹共用一根时间轴的 A/B 对比回放"（→ M34）、
-它的"整集群剩余资源矩阵 + 可拖动回放"（→ M33）、以及 `vmagent/config` 那套
-`default.yaml → envs/<场景>.yaml → algs/<策略>.yaml` 三层深合并的配置（→ M18，
-我们目前 ~25 个命令行参数正需要它）。
 
 ## 8.1 SpotGPU 的六个开关
 

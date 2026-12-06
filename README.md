@@ -75,29 +75,11 @@ python tools/check_referenced_paths.py --quiet
 python tools/check_doc_line_references.py --quiet   # 文档行号引用是否还有效
 ```
 
-## 与上游 VMAgent 的关系
+## 致谢与许可
 
-本项目 = 上游 VMAgent + 一个全新写的 GPU/CPU 时序引擎（`vmagent/gpu/`，16 个 .py 共 2,773 行）。
-删除上游残留之前，对上游已发布代码的实质改动只有 **17 行**。
-
-**2026-11-22 起，上游那半棵树已从工作树移除**（`schedvis/` 前端、`schedgym/` 与 `vmagent/schedgym/`
-的 CPU-NUMA 环境、`vmagent/{learners,modules,components,controllers,config,data,utils}` 与
-`train.py`/`test.py`/`baselines.py` 的强化学习侧、`docs/source/` sphinx 文档、
-`conda_env.yml`/`require_sched.txt`/`setup.py`）。理由：本项目做的是 GPU 算力调度，
-那套 RL/CPU-NUMA 代码不再相交，留着只会让人误以为这里有两套可用的系统。
-
-这不是历史重写：111 个文件都还在 git 里，随时取回——
-
-```bash
-git show 1ffabd6:schedvis/dashboard/callbacks.py     # 看原文
-git checkout 1ffabd6 -- schedvis/ vmagent/config/    # 整目录取回
-```
-
-删除前已把其中**值得抄的设计**逐条留档（含路径行号与对应用途）：
-`vmagentpro调研与改进方案/02_外部调研/原版VMAgent可借鉴点_删除前逐条抄下的清单.md`。
-
-感谢 [MAIL, East China Normal University](https://mail-ecnu.cn) 开源 VMAgent；
-许可见 [`LICENSE`](LICENSE)。
+本项目基于 [MAIL, East China Normal University](https://mail-ecnu.cn) 开源的
+[VMAgent](https://github.com/mail-ecnu/VMAgent)，在其旁新增了一个独立的 GPU/CPU 时序调度引擎
+（`vmagent/gpu/`）。上游代码保留在本仓库的 git 历史中。许可见 [`LICENSE`](LICENSE)。
 
 **三份 README 分工，不重复**：本文件是首页；[`README_CN.md`](README_CN.md) 是中文使用指南
 （目录结构、输入格式、调度模型、输出、限制）；[`README_GPU.md`](README_GPU.md) 是 GPU 引擎

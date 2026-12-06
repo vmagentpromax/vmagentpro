@@ -1,11 +1,11 @@
 # VMAgent GPU/CPU 调度版（中文说明）
 
-本仓库是 [mail-ecnu/VMAgent](https://github.com/mail-ecnu/VMAgent) 的一个改造分支，仓库地址：
+本仓库基于 [mail-ecnu/VMAgent](https://github.com/mail-ecnu/VMAgent) 开源代码，新增了一套面向
+**GPU + CPU** 的定时资源调度环境。仓库地址：
 
 - https://github.com/vmagentpromax/vmagentpro
-- 初始版本基于 commit：`cb828fdd153afae208558d006acbc59ddb2e64c5`；后续中文文档与前端改版在 `main` 分支。
 
-它保留原版 VMAgent 的代码结构，同时新增了一套面向 **H20 GPU + CPU** 的定时资源调度环境。与只做 CPU/内存/NUMA 的原始模拟器不同，这套环境按任务真实的 `submit_time_sec` 到达，按 `service_sec` 完成，并在同一台服务器上同时检查 GPU 与 CPU 余量。
+这套环境按任务真实的 `submit_time_sec` 到达，按 `service_sec` 完成，并在同一台服务器上同时检查 GPU 与 CPU 余量。
 
 > 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 13 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](scenarios/00_INDEX.md)。
 
@@ -35,7 +35,7 @@
 
 ### 与原版 VMAgent 的边界
 
-- 原版的 NUMA、CPU 配额、内存、虚拟机生命周期和 RL 训练网络仍然是原代码；新 GPU 环境是独立入口。
+- 本环境只做 GPU/CPU 资源请求账本；上游的 NUMA、内存、虚拟机生命周期与 RL 训练网络不在本入口内。
 - 新环境**不建模** GPU 显存、主机 RAM、NUMA、ASW 拓扑和跨节点 gang placement。
 - 新环境是“资源请求账本”，不是 GPU SM 利用率或真实执行性能的模拟。
 - 原版的 DQN/PPO/SAC 模型输入维度（2N 个 NUMA 动作）与新环境的 N 个服务器动作不兼容，不能直接加载旧权重；需要重新适配和训练。
@@ -81,17 +81,8 @@ vmagentpro/
 | `../vmagentpro_outputs_archive/20261206/` | 本次整理移出的 42 项 outputs 产物（约 2.28 GB），含 27 份核对日志。见其 README |
 | `../vmagentpro准备工作/`、`../vmagentpro调研与改进方案/` | 中文交付文档与权威系统描述 |
 
-> **上游那半棵树已经移除**（`schedvis/` 前端、`schedgym/` 的 CPU-NUMA 环境、
-> `vmagent/{learners,modules,components,controllers,config,data,utils}` 与 `train.py` 等 RL 侧、
-> `docs/source/`、`conda_env.yml`/`require_sched.txt`/`setup.py`）。删除前对上游已发布代码的实质
-> 改动只有 17 行；这不是历史重写，`git checkout 1ffabd6 -- schedvis/` 随时取回，
-> 其中值得抄的设计已逐条留档在 `README_GPU.md` §8.3 指向的那份清单里。
->
-> **场景目录 2026-12-06 由 `场景/` 改名为 `scenarios/`**，索引由 `00_场景索引.md` 改为 `00_INDEX.md`，
-> 至此仓库内所有目录与文件名均为英文。改名只动路径不动内容：`scenario.json` 的 `id`（如 `02_01`）
-> 与目录名解耦，`--scene` 命令不变；CSV 字节不变，`.gitattributes` 的 `eol=lf` 规则同步换前缀。
-> **历史文档里指向旧树（`场景/01_五场景A_E`、`场景/02_主场景F` 等）的引用保持原样**——
-> 它们描述的是 `../vmagentpro_旧场景备份/` 里的备份，路径门靠 `场景/` 前缀把它们解析到备份。
+> 旧版场景数据与历史复现脚本不在本仓库内，位于上表所列的仓库外备份目录；
+> 本仓库只包含当前 12 个子场景与运行它们所需的代码。上游 VMAgent 代码保留在 git 历史中。
 
 ---
 
@@ -101,7 +92,7 @@ vmagentpro/
 
 不需要安装 TensorFlow、PyTorch、Gym、stable-baselines 就能运行 GPU 页面或命令行入口。
 
-原版训练环境的依赖清单（`conda_env.yml`、`require_sched.txt`，里面 `numpy==1.16.5`、`gym==0.10.9` 等版本很旧）已随上游那半棵树一起移除，不需要为运行本引擎安装它们；要参考时从 `1ffabd6` 取回。
+运行本引擎只需 Python 标准库；上游训练环境的依赖清单不在本仓库内，也无需安装。
 
 ---
 
