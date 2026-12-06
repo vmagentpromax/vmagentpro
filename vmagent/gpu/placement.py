@@ -1,19 +1,72 @@
 """Placement policies: rank the nodes that a pending task already fits on.
 
-Every policy here is a pure ranking over `_fits`-valid candidates, so a new policy
-is one function plus one name in POLICIES — it cannot change what is feasible, only
-which feasible node is chosen. That boundary is where M20 (FGD-style fragmentation
-aware placement) and M24 (entropy / topology aware) will attach.
+Every policy here is a pure ranking over `_fits`-valid candidates, so a new policy is
+one function plus one name in the `--policy` choices (`run.py`, `matrix.py`) — it cannot
+change what is feasible, only which feasible node is chosen. That boundary is where
+M20 (FGD-style fragmentation-aware placement) and M24 (entropy / topology aware) attach.
 
-`spotgpu` is the exception: its *placement* ranking lives here, but its preemption
-half lives in preemption.py, and the two are wired together only by
-`GpuSchedEnv.run("spotgpu")` setting `preempt_enabled`. Keeping them apart matters
-when reading results: the paper's three placement criteria and the HP-evicts-LP rule
-are separate mechanisms, and the repo needs to be able to run one without the other.
+WHERE EACH POLICY SITS, BY WHAT IT DOES ABOUT FRAGMENTATION
+----------------------------------------------------------
+The five `--policy` names are not five peers. Grouped by function:
+
+  1. Proactive anti-fragmentation (pack at placement time)
+       `best_fit`   normalised GPU+CPU leftover, summed  -> `_packing_sum`
+       `spotgpu`    criterion 1 "task packing" = absolute idle GPU, which OSDI'26
+                    §4.2.1 states is "to limit fragmentation"; criteria 2/3
+                    (co_locate, history) are a second, orthogonal anti-fragmentation
+                    device: concentrate LP so preemption stays local.
+  2. Controls that do NOT optimise fragmentation
+       `first_fit`  node order, no optimisation
+       `random`     seeded uniform; the lower bound a clever policy must beat
+       `worst_fit`  `_packing_sum` negated — deliberately spreads load and *creates*
+                    fragmentation. Measured on 01_02 (100 homogeneous H20): stranded
+                    GPU time 6.858% vs best_fit 2.662%, i.e. 2.58x. It is the negative
+                    control that makes group 1's claim falsifiable, not a candidate.
+  3. Reactive repair (after fragmentation exists) — NOT in this module
+       `migration.py`, triggered by `_classify_block == "fragmentation"`.
+  4. Preemption — orthogonal to fragmentation, in `preemption.py`.
+  5. Not implemented: M20 FGD-style "smallest fragmentation *increment*" placement.
+       That is a different objective from "least leftover": least leftover can pick a
+       node whose CPU is nearly exhausted and strand its free GPUs. See the worked
+       example in 准备工作/仓库结构与调度策略说明.md.
+
+PROVENANCE — do not conflate these
+----------------------------------
+Only `spotgpu`'s three ranking criteria come from the Alibaba paper (OSDI'26 §4.2.1),
+and they are a from-scratch implementation of its prose: the official release ships
+data and figure scripts, no scheduler code. `best_fit`/`worst_fit`/`first_fit`/`random`
+are classical heuristics with no paper provenance. The paper's own §4.1 fragmentation
+mechanisms — IPC (iterative partitioned consolidation) and topology-aware allocation —
+are NOT implemented here (M23 / M24). `migration.py` is a port of the collaborator's
+independently designed reactive engine, not a variant of IPC; it differs on trigger,
+objective, search depth, partitioning, iteration, downtime and locked-task constraints.
+
+`spotgpu` is also a *knob space*, not a single policy: its placement ranking lives here,
+its preemption half in preemption.py, wired together only by `GpuSchedEnv.run("spotgpu")`
+setting `preempt_enabled`. The default knobs are the paper's SpotGPU; changing them moves
+away from it. In particular `best_fit` is NOT the default `spotgpu` — measured on four
+real scenario slices they differ on 3,825-3,999 of 4,000 placement decisions. `best_fit`
+equals `spotgpu` only at {preemption: off, placement_terms: ("packing",),
+placement_cpu_aware: "sum"}, verified decision-for-decision on 32,000 decisions.
 """
 
 
 class PlacementMixin:
+    def _packing_sum(self, j, task):
+        """Normalised GPU leftover + normalised CPU leftover; lower means tighter.
+
+        One implementation, three callers: `best_fit`, `worst_fit` (negated) and
+        SpotGPU's `placement_cpu_aware="sum"`. The sum used to be spelled out twice,
+        and the two copies were measured identical on 32,000 real-scenario placement
+        decisions - but two copies of a scoring rule drift, which is the same class of
+        duplicate M4 removed from allocate/release.
+
+        The operation order is load-bearing for bit-identical floats: GPU term first,
+        CPU term second, then add. Do not "simplify" it into a single fraction.
+        """
+        return ((self.free_gpu[j]-task.gpu)/self.nodes[j].gpu_capacity
+                + (self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity)
+
     def choose_action(self, policy="first_fit"):
         obs = self.observation()
         valid = [i for i, allowed in enumerate(obs["avail"]) if allowed]
@@ -25,12 +78,10 @@ class PlacementMixin:
             return self.rng.choice(valid)
         if policy == "best_fit":
             task = self.by_id[self.pending_id]
-            return min(valid, key=lambda j: ((self.free_gpu[j]-task.gpu)/self.nodes[j].gpu_capacity
-                       +(self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity, j))
+            return min(valid, key=lambda j: (self._packing_sum(j, task), j))
         if policy == "worst_fit":
             task = self.by_id[self.pending_id]
-            return min(valid, key=lambda j: (-((self.free_gpu[j]-task.gpu)/self.nodes[j].gpu_capacity
-                       +(self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity), j))
+            return min(valid, key=lambda j: (-self._packing_sum(j, task), j))
         raise ValueError("Unknown placement policy: " + str(policy))
 
     def _spotgpu_choose_action(self):
@@ -56,14 +107,14 @@ class PlacementMixin:
             leftover_gpu = self.free_gpu[j]-task.gpu
             if self.placement_cpu_aware == "none":
                 return [leftover_gpu]
-            scaled = leftover_gpu/self.nodes[j].gpu_capacity
-            leftover_cpu = (self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity
             if self.placement_cpu_aware == "lexicographic":
                 # GPU leftover decides first; CPU only breaks a GPU tie. This is the
                 # defragmentation benchmark's best_fit, transplanted here so the two
                 # definitions can be compared inside one policy.
-                return [scaled, leftover_cpu]
-            return [scaled + leftover_cpu]
+                return [leftover_gpu/self.nodes[j].gpu_capacity,
+                        (self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity]
+            # Same scoring rule as the `best_fit` policy, now literally the same code.
+            return [self._packing_sum(j, task)]
 
         def rank(j):
             key = packing(j) if "packing" in self.placement_terms else [0.]

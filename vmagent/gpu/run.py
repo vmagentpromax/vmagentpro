@@ -48,7 +48,13 @@ def main():
                         help="CSV/JSON of {pod_id, server_id} already running at t=0; the policy "
                              "does not get to re-place these, which is what makes the "
                              "defragmentation benchmark's starting state survive")
-    parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"])
+    parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"],
+                        help="node placement. Anti-fragmentation: best_fit (normalised GPU+CPU "
+                             "leftover) and spotgpu (paper's task packing + co-location + "
+                             "eviction history). Controls: first_fit (no optimisation), random "
+                             "(seeded lower bound), worst_fit (deliberately creates fragmentation "
+                             "— the negative control, not a candidate). spotgpu is a knob space "
+                             "whose DEFAULT is the paper's policy; best_fit is not that default")
     parser.add_argument("--clock", choices=["realtime", "fast"])
     parser.add_argument("--speed", type=float, default=1., help="realtime simulated seconds per wall-clock second")
     parser.add_argument("--queue-policy", choices=["backfill", "fcfs"])
@@ -61,7 +67,11 @@ def main():
                         help="SpotGPU checkpoint interval in simulated seconds (default 3600)")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--migration", choices=["none", "one_move", "cheap_multi", "first_multi"],
-                        help="reactive defragmentation mode")
+                        help="reactive defragmentation mode. 'one_move' is deprecated: it is "
+                             "exactly 'cheap_multi --migration-max-plan-moves 1' (verified "
+                             "decision-for-decision on 400 random layouts, 160 of which moved "
+                             "pods). Kept accepted because archived benchmark tables name it. "
+                             "This is NOT the paper's IPC — see migration.py's header")
     parser.add_argument("--migration-max-plan-moves", type=int, default=6)
     parser.add_argument("--migration-max-total-moves", type=int, default=80)
     parser.add_argument("--migration-base-sec", type=float, default=20.)
@@ -77,8 +87,13 @@ def main():
     parser.add_argument("--no-reserve-destination", action="store_false", dest="reserve_destination",
                         help="break before make: book the destination only when the move lands")
     parser.add_argument("--spotgpu-variant", choices=sorted(SPOTGPU_VARIANTS), default=None,
-                        help="load one of the five experiment policies as a knob bundle; "
-                             "explicit --spotgpu-* flags below override it")
+                        help="load one of the six experiment presets as a knob bundle; explicit "
+                             "--spotgpu-* flags below override it. Two names are deprecated but "
+                             "kept: 'legacy_spotgpu' is the empty override (= plain --policy "
+                             "spotgpu), and 'paper_cost' is a misnomer — it differs from the "
+                             "default only by hp_first_queue, a queue discipline the paper does "
+                             "not specify. Real ablations: no_preempt, random_victim, "
+                             "paper_baseline, no_history")
     parser.add_argument("--spotgpu-victim-selection", choices=VICTIM_SELECTIONS, default=None)
     parser.add_argument("--spotgpu-victim-prefix", choices=VICTIM_PREFIXES, default=None,
                         help="'gpu' is OSDI'26's literal prefix test sum(G_t)>=G_hp; "

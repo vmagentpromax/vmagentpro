@@ -77,13 +77,19 @@
 
       <label class="field">节点放置策略
         <select id="policy">
-          <option value="first_fit">First Fit · 第一个可用节点</option>
-          <option value="best_fit">Best Fit · 分配后剩余最少</option>
-          <option value="worst_fit">Worst Fit · 分配后剩余最多</option>
-          <option value="random">Random · 可用节点随机</option>
-          <option value="spotgpu">SpotGPU · 阿里抢占成本感知（HP 抢占 LP）</option>
+          <optgroup label="防碎片 · 放置时打包">
+            <option value="best_fit">Best Fit · 归一化 GPU+CPU 剩余最少</option>
+            <option value="spotgpu">SpotGPU · 论文三准则（打包＋同类共置＋驱逐历史）＋HP 抢占 LP</option>
+          </optgroup>
+          <optgroup label="对照基线 · 不优化碎片">
+            <option value="first_fit" selected>First Fit · 第一个可用节点（不优化）</option>
+            <option value="random">Random · 固定种子随机（聪明策略的下限）</option>
+            <option value="worst_fit">Worst Fit · 剩余最多（故意制造碎片，反面基线）</option>
+          </optgroup>
         </select>
-        <small>决定每个任务放到哪台服务器。SpotGPU 按论文三级排序并允许 HP 抢占 LP。</small>
+        <small>只在「已判定可行」的节点里排序，不改变什么算可行。Best Fit 与 SpotGPU 是两套不同算法：
+          实测四个真实场景切片上，两者在 4000 次放置决策里差 3825–3999 次。Worst Fit 不是候选策略，
+          是用来证明打包有效的反面对照。</small>
       </label>
 
       <label class="field">时间模式
@@ -102,14 +108,17 @@
         <small>资源不足时，是否允许后面的小任务越过队首。</small>
       </label>
 
-      <label class="field">碎片整理方式
+      <label class="field">碎片整理方式（事后补救）
         <select id="migration">
           <option value="none">关闭</option>
-          <option value="one_move">单次迁移</option>
           <option value="cheap_multi">多步迁移 · 优先低成本</option>
           <option value="first_multi">多步迁移 · 首个可行方案</option>
+          <option value="one_move">单次迁移（已弃用：等于「多步·低成本」把单计划上限设为 1）</option>
         </select>
-        <small>用于 First Fit、Best Fit 等放置策略，与 SpotGPU 抢占独立运行。</small>
+        <small>与放置策略正交，可叠加在 First Fit / Best Fit 上。触发条件是某任务被判为「碎片阻塞」，
+          属响应式整理。<strong>这不是阿里论文 §4.1 的 IPC</strong>：IPC 是周期性维护、目标是腾空尽量多节点、
+          递归驱逐链 K=3、零停机；本实现是响应式、目标是让当前任务启动、单层搜索、有停机。
+          两者数字不可对标。</small>
       </label>
 
       <details class="advanced">

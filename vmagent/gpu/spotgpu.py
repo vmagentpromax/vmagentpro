@@ -45,6 +45,23 @@ DEFAULTS = {"preemption": True, "victim_selection": "cost", "victim_prefix": "jo
 
 # The five experiment policies, expressed as knob values rather than as code branches.
 # `legacy_spotgpu` is the empty override: it is what the engine has always done.
+#
+# DEPRECATED NAMES, deliberately still present. Two of these six are not real ablations:
+#
+#   legacy_spotgpu  = {} = the engine default. Naming it adds nothing.
+#   paper_cost      differs from the default ONLY by hp_first_queue=True, and the paper
+#                     specifies no global queue discipline, so "paper" in the name is
+#                     wrong. An honest name would be `hp_first`.
+#
+# They are NOT removed or renamed here, because two things dispatch on the literal
+# strings: `experiments/preemption_20261107/harness.py` hard-codes them in POLICIES and
+# in its `if self.variant == ...` branches, and `tools/verify_spotgpu_variants.py`
+# iterates `list(VARIANTS)` and feeds each name to that harness. Renaming would either
+# break the 6/6 reproduction gate or require editing an archived experiment file whose
+# sha256 is recorded in run manifests. That is A6 in the open-questions list and needs
+# the collaborator's sign-off, so the names stay and the documentation carries the
+# correction instead. The four genuine ablations are no_preempt, random_victim,
+# paper_baseline and no_history.
 VARIANTS = {
     "legacy_spotgpu": {},
     "paper_cost": {"hp_first_queue": True},
