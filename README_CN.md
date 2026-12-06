@@ -7,13 +7,16 @@
 
 它保留原版 VMAgent 的代码结构，同时新增了一套面向 **H20 GPU + CPU** 的定时资源调度环境。与只做 CPU/内存/NUMA 的原始模拟器不同，这套环境按任务真实的 `submit_time_sec` 到达，按 `service_sec` 完成，并在同一台服务器上同时检查 GPU 与 CPU 余量。
 
-> 一句话：这是“给定 20 台 H20 节点和一份带到达/执行时间的任务序列，按 First Fit / Best Fit 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。
+> 一句话：这是“给定一个节点池和一份带到达/执行时间的任务序列，按 First Fit / Best Fit / SpotGPU 等策略做 GPU+CPU 联合放置”的可运行模拟器，不是 GPU 性能模拟器，也不会在 H20 上执行真实模型。当前内置 12 个子场景，节点池从 19 台 H20 到 100 台 H20 不等，见[场景索引](场景/00_场景索引.md)。
 
-相关文档：
+相关文档（三份 README 分工，不重复）：
 
-- [README.md](README.md)：英文原版说明
-- [README_GPU.md](README_GPU.md)：GPU/CPU 改造的详细中文说明（字段、网页、命令行、验证）
-- [场景索引](场景/00_场景索引.md)记录当前场景、原始数据和重建方式。
+- [README.md](README.md)：仓库首页，30 秒跑起来 + 策略分类 + 核对命令
+- [README_CN.md](README_CN.md)：本文件，中文使用指南（目录、输入格式、调度模型、输出、限制）
+- [README_GPU.md](README_GPU.md)：GPU 引擎**参考手册**（SpotGPU 六开关全表、迁移开关、网页界面、接入自己的策略、代码位置）
+- [场景索引](场景/00_场景索引.md)：当前 12 场景、原始数据来源与重建方式
+- `../vmagentpro调研与改进方案/01_现状梳理/`：系统级架构与契约、策略全集与指标口径的**权威描述**
+- `../vmagentpro准备工作/仓库结构与调度策略说明.md`：仓库结构 + 策略清单 + 每策略评价指标（2026-12-06）
 
 ---
 
@@ -43,11 +46,11 @@
 
 ```text
 vmagentpro/
-├─ README.md                 本仓库首页（简短版）
-├─ README_GPU.md             GPU/CPU 引擎的详细中文说明（字段、网页、命令行、验证）
-├─ README_CN.md              本文件
-├─ launcher.bat              GPU 前端启动器（唯一实现；另 3 个 .bat 各一行转调）
-├─ vmagent/gpu/              引擎本体：15 个文件 2,662 行，纯标准库
+├─ README.md                 仓库首页（30 秒跑起来 + 策略分类 + 核对命令）
+├─ README_CN.md              本文件：中文使用指南
+├─ README_GPU.md             GPU 引擎参考手册（开关全表、网页、接入自己的策略、代码位置）
+├─ launcher.bat              唯一启动器（起网页并打开 http://127.0.0.1:8765/）
+├─ vmagent/gpu/              引擎本体：16 个 .py 共 2,773 行，纯标准库
 │  ├─ contract.py            输入契约：CSV/JSON → 节点与任务，拒绝什么
 │  ├─ ledger.py queues.py clock.py     单节点账本 / 等待队列 / 事件堆与时间推进
 │  ├─ placement.py preemption.py migration.py   放置 / 抢占 / 碎片整理
@@ -55,21 +58,38 @@ vmagentpro/
 │  ├─ environment.py         编排层：状态机 + 三个输出面
 │  ├─ run.py matrix.py compare.py    命令行入口 / 并行策略矩阵 / 容差对比
 │  ├─ dashboard.py static/   本机网页服务与前端
+│  ├─ scenarios.py           从 场景/*/*/scenario.json 读内置场景清单
 │  └─ spotgpu.py             SpotGPU 六个开关的登记表与默认值
-├─ 场景/                     00_场景索引.md 和三类输入
-│  ├─ 01_defragmentation/     碎片整理
-│  ├─ 02_preemption/          抢占
-│  └─ 03_intensity/           GPU/CPU 强度
-├─ tools/                    场景生成、公式校验与历史复现脚本
-├─ tests/                    100 项测试
-└─ experiments/              十场景与抢占实验的构建与跑批脚本
+├─ 场景/                     00_场景索引.md 和 12 个子场景（唯一中文目录名）
+│  ├─ 01_defragmentation/    碎片整理 4 组（100 台 H20）
+│  ├─ 02_preemption/         抢占 4 组（19–30 台）
+│  └─ 03_intensity/          GPU/CPU 强度 4 组（20 XPU-A + 10 H20）
+│     每组 4 个文件：nodes.csv / tasks.csv / initial_placement.csv / scenario.json
+├─ tools/                    21 个脚本：场景生成、公式校验、核对门、历史复现
+├─ tests/                    104 项测试（pytest）
+├─ experiments/              归档实验，**非冻结**，先读 experiments/README.md
+│  ├─ preemption_20261107/   旧十场景 P0–P9 的脚本链（数据已移到仓库外）
+│  └─ spotgpu_demo/          29 任务演示场景构造器
+└─ outputs/                  运行产物，**整个目录 gitignored**
 ```
+
+仓库外的两个相关目录（不在 git 里）：
+
+| 目录 | 内容 |
+|---|---|
+| `../vmagentpro_旧场景备份/场景/` | 2026-11-29 重构前的旧九目录场景树。**历史复现脚本依赖它**，新 clone 没有 |
+| `../vmagentpro_outputs_archive/20261206/` | 本次整理移出的 42 项 outputs 产物（约 2.28 GB），含 27 份核对日志。见其 README |
+| `../vmagentpro准备工作/`、`../vmagentpro调研与改进方案/` | 中文交付文档与权威系统描述 |
 
 > **上游那半棵树已经移除**（`schedvis/` 前端、`schedgym/` 的 CPU-NUMA 环境、
 > `vmagent/{learners,modules,components,controllers,config,data,utils}` 与 `train.py` 等 RL 侧、
 > `docs/source/`、`conda_env.yml`/`require_sched.txt`/`setup.py`）。删除前对上游已发布代码的实质
 > 改动只有 17 行；这不是历史重写，`git checkout 1ffabd6 -- schedvis/` 随时取回，
 > 其中值得抄的设计已逐条留档在 `README_GPU.md` §8.3 指向的那份清单里。
+>
+> **`场景/` 是唯一保留中文名的目录**，因为它是 `tools/check_referenced_paths.py` 的活路径契约锚点
+> （`token.startswith("场景/")`），也是 `.gitattributes` 里两条 `eol=lf` 规则的前缀。
+> 改它要同步动这两处加数百处文档引用，所以本轮不改。
 
 ---
 
@@ -209,10 +229,31 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 
 ### 4. 放置策略
 
-- `first_fit`：第一个可用节点；
-- `best_fit`：分配后归一化剩余 GPU+CPU 之和最小的节点；
-- `worst_fit`：剩余资源最多的节点；
-- `random`：带种子的随机可用节点。
+五个名字**不是五个同类**，按"对碎片做什么"分两组：
+
+**防碎片（放置时打包）**
+
+- `best_fit`：分配后**归一化剩余 GPU+CPU 之和**最小的节点。评分式
+  `S_j = (free_gpu_j − g)/G_j + (free_cpu_j − c)/C_j`，取 `argmin`，平分取节点下标小者。
+- `spotgpu`：论文 §4.2.1 的三准则字典序排序（打包 → 同类共置 → 驱逐历史），默认还开启 HP 抢占 LP。
+  **它是一个六旋钮空间，默认值才是论文的 SpotGPU**，全表见 `README_GPU.md` §8.1。
+
+**对照基线（不优化碎片）**
+
+- `first_fit`：第一个可用节点，不做优化；
+- `random`：固定种子随机，是"聪明策略必须超过的下限"；
+- `worst_fit`：`best_fit` 评分**取负**，故意把任务打散、**制造碎片**。它不是候选策略，
+  而是让"打包能减碎片"这句话可被证伪的反面对照。实测 01_02（100 台同构 H20）：
+  stranded GPU 时间占比 6.858% vs `best_fit` 2.662%，**2.58 倍**。
+
+> **`best_fit` 不等于默认 `spotgpu`。** 前者归一化且看 CPU，后者只看空闲 GPU **绝对卡数**、
+> 另加两个平局裁决。实测四个真实场景切片、每片 4000 次放置决策，两者差 **3825–3999 次**。
+> `best_fit` 只等于 `spotgpu` 在 `{preemption: off, placement_terms: ("packing",),
+> placement_cpu_aware: "sum"}` 这个**非默认**旋钮点上（32,000 条决策逐条全等）。
+
+**事后补救**是另一条正交轴：`--migration`（见 `README_GPU.md` §8.2）。
+**它不是论文 §4.1 的 IPC**，出处与差异见 `vmagent/gpu/migration.py` 头部与
+`../vmagentpro准备工作/仓库结构与调度策略说明.md`。
 
 ### 5. 时钟
 
