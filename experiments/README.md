@@ -31,24 +31,36 @@ class ExperimentEnv(GpuSchedEnv):
 
 ## 两个子目录
 
-### `preemption_20261107/` —— 十场景抢占实验（P0–P9）
+### `preemption_20261107/` —— 只保留承重的两个文件
 
-2026-11-07 那轮 SpotGPU 抢占评测的完整脚本链。**场景数据已不在仓库里**：
-2026-11-29 的场景重构用 `场景/02_preemption/` 下四个子场景取代了它，
-旧的 P0–P9 原始输入移到了 `../../vmagentpro_旧场景备份/场景/03_碎片整理与十场景/十场景抢占实验存档_20261111/`。
+2026-12-06 整理后，这里**只剩 `harness.py` 与 `test_harness.py`**。
+其余 11 个一次性脚本（`run_suite.py`、`build_scenarios.py`、`extract_real15d.py`、
+`scan_dataset.py`、`add_capacity_control.py`、`migrate_p0_strict_warmup.py`、`audit_warmup.py`、
+`validate_suite.py`、`report_all_scenarios.py`、`finalize_report.py`、`write_scenario_readmes.py`）
+已移到 `../../vmagentpro_旧场景备份/experiments_preemption_20261107/`，与它们操作的旧数据放在一起。
+
+**为什么留这两个**：`tools/verify_spotgpu_variants.py`、`tools/audit_metric_derivations.py`、
+`tests/test_gpu_environment.py`、`tests/test_spotgpu_demo_scene.py` 四处
+`sys.path.insert` 后 `import harness`。搬走 harness 会让验证门和测试在**新 clone 上直接失败**，
+所以它是承重件、属于"要上传的东西"，不是归档垃圾。
+
+| 留下的文件 | 作用 |
+|---|---|
+| `harness.py` | `ExperimentEnv`：六个命名变体的显式实现 + 事件派生指标（`evaluate()`）。**非冻结，见上** |
+| `test_harness.py` | harness 的自测（`unittest`，不由 pytest 发现） |
+
+移走的 11 个脚本各自的作用（历史参考，原件在备份目录）：
 
 | 脚本 | 作用 |
 |---|---|
-| `harness.py` | `ExperimentEnv`：六个命名变体的显式实现 + 事件派生指标（`evaluate()`）。**非冻结，见上** |
 | `run_suite.py` | 跑整矩阵，记 `run_manifest.json`（任务/节点/核心/harness 的 SHA256） |
-| `build_scenarios.py` | 从 trace 构造受控场景。**与 `tools/build_scenarios.py` 同名但不同物**，见下节 |
+| `build_scenarios.py` | 从 trace 构造旧十场景。**与 `tools/build_scenarios.py` 同名但不同物**，见下节 |
 | `extract_real15d.py` | 读一个独立筛选的真实窗口的全部 360 小时，带原始 provenance |
 | `scan_dataset.py` | 全数据集覆盖审计与逐日原始快照；不改原始数据 |
 | `add_capacity_control.py` | 保留后段 H20 GPU 任务，把池容量作为显式受控因子 |
 | `migrate_p0_strict_warmup.py` | 一次性迁移：把已有 P0 套件改成「仿真开窗前已占用」 |
 | `audit_warmup.py` | 核验 no-preempt 各组的窗前到达与边界占用 |
 | `validate_suite.py` | 套件自校验（哈希） |
-| `test_harness.py` | harness 的单元测试（`unittest`，不是 pytest） |
 | `report_all_scenarios.py` | 生成可比、全出处的 Markdown 报告 |
 | `finalize_report.py` | 收集全部已完成运行并审计 provenance；追加实验后重跑 |
 | `write_scenario_readmes.py` | 为每个生成场景写详细、实测的 README |
@@ -62,10 +74,13 @@ class ExperimentEnv(GpuSchedEnv):
 （`if self.variant == 'legacy_spotgpu'` 等），而 `tools/verify_spotgpu_variants.py`
 遍历 `list(VARIANTS)` 并把每个名字喂给这个 harness。改名会打断 6/6 复现门。
 
-### `spotgpu_demo/` —— 29 任务演示场景
+### `spotgpu_demo/` —— 已整体移出（2026-12-06）
 
-`build_demo_scene.py` 构造 `场景/04_演示场景/spotgpu_demo_20261121/`（现已移到外部备份）：
-29 任务 / 3 台 XPU-A / 24 GPU / 5 HP + 24 LP。用来在小组会上演示抢占代价函数的作用
+`build_demo_scene.py` 移到 `../../vmagentpro_旧场景备份/experiments_spotgpu_demo/`。
+它构造的 29 任务演示场景（3 台 XPU-A / 24 GPU / 5 HP + 24 LP）数据本来就在备份里，
+构造器与数据放在一起。没有任何代码 import 它，移走不影响测试与门。
+
+它当年的用途：在小组会上演示抢占代价函数的作用
 （cost 选择 1,210.5 GPU·秒浪费 vs random 选择 9,906.1，8.2 倍）。
 
 ---

@@ -32,6 +32,27 @@ sys.path.insert(0, str(REPO))
 
 from tools.legacy_scenarios import LEGACY_SCENARIOS
 
+# 2026-12-06: the one-off scripts of the old ten-scenario suite and the demo-scene builder
+# were moved OUT of the repository next to the data they operate on. Only harness.py and
+# its self-test stay, because the variant gate and two tests import harness. Documents
+# still name the moved scripts on purpose, so a reference is historical when the file
+# exists at its backup location — the same rule the 场景/ move already uses.
+MOVED_EXPERIMENTS = {
+    "experiments/preemption_20261107/": LEGACY_SCENARIOS.parent / "experiments_preemption_20261107",
+    "experiments/spotgpu_demo/": LEGACY_SCENARIOS.parent / "experiments_spotgpu_demo",
+}
+
+
+def moved_experiment_exists(token):
+    for prefix, dest in MOVED_EXPERIMENTS.items():
+        if token.startswith(prefix):
+            return (dest / token[len(prefix):]).exists()
+        # A bare directory mention (the trailing slash is stripped by consider()) is
+        # historical too, as long as the backup directory itself exists.
+        if token == prefix.rstrip("/"):
+            return dest.is_dir()
+    return False
+
 NOTES = [REPO.parent / "vmagentpro调研与改进方案", REPO.parent / "vmagentpro准备工作"]
 # Roots that exist today are checked for existence. Roots that the 2026-11-23 move removed
 # are counted as history: the change log and the superseded plans mention `runs/` and
@@ -132,7 +153,8 @@ def main():
         # the comparison documents still describe `vmagent/train.py`, and that is correct.
         # A path that never existed anywhere is the thing worth failing on.
         if token in deleted or (token.startswith("场景/") and
-                                (LEGACY_SCENARIOS / token.split("/", 1)[1]).exists()):
+                                (LEGACY_SCENARIOS / token.split("/", 1)[1]).exists()) \
+                or moved_experiment_exists(token):
             historical += 1
             return
         bad.append((path, token, kind))
