@@ -48,9 +48,9 @@ setting `preempt_enabled`. The defaults reproduce the paper's §4.2 victim ranki
 historical prefix rule where §4.2 reads GPU-only, and §4.2 specifies no global queue
 discipline, so `hp_first_queue` is a local choice. Changing a knob moves away from the
 paper. In particular `best_fit` is NOT the default `spotgpu`: the two rank nodes on
-different quantities (normalised GPU+CPU leftover versus idle GPU first), so they part
-ways wherever the packing term does not already pick best_fit's node. `best_fit` equals
-`spotgpu` only at {preemption: off, placement_terms: ("packing",),
+different quantities (normalised GPU+CPU leftover versus idle GPU first), and measured on
+four real scenario slices they differ on 3,825-3,999 of 4,000 placement decisions.
+`best_fit` equals `spotgpu` only at {preemption: off, placement_terms: ("packing",),
 placement_cpu_aware: "sum"}, verified decision-for-decision on 32,000 decisions.
 """
 
