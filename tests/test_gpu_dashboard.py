@@ -72,6 +72,32 @@ class DashboardTests(unittest.TestCase):
             self.request("/api/builtin", {"dataset": "does_not_exist"})
         self.assertEqual(error.exception.code, 400)
 
+    def test_spotgpu_hp_first_is_off_by_default_and_changes_admission_when_enabled(self):
+        node = "server_id,cluster_id,gpu_spec_public,gpu_count,cpu_capacity_cores\nn,c,H20,8,192\n"
+        workload = (
+            "pod_id,gpu_request,cpu_request_cores,submit_time_sec,service_sec,gpu_spec_public,priority_class\n"
+            "resident,4,1,0,20,H20,LP\n"
+            "a-lp,4,1,1,10,H20,LP\n"
+            "b-hp,8,1,1,5,H20,HP\n"
+        )
+        nodes = self.get_json("/api/upload", {"kind": "nodes", "filename": "nodes.csv", "content": node})
+        tasks = self.get_json("/api/upload", {"kind": "tasks", "filename": "tasks.csv", "content": workload})
+        config = {"policy": "spotgpu", "clock": "fast", "nodes_upload_id": nodes["upload_id"],
+                  "tasks_upload_id": tasks["upload_id"]}
+
+        for queue_option, expected_starts in (({}, ["a-lp", "b-hp"]),
+                                              ({"spotgpu_hp_first_queue": True}, ["b-hp"])):
+            with self.subTest(queue_option=queue_option):
+                run_id = self.get_json("/api/run", {**config, **queue_option})["run_id"]
+                self.assertEqual("completed", self.wait_finished()["status"])
+                manifest = self.get_json(f"/api/download/{run_id}/run_manifest.json")
+                self.assertEqual(queue_option.get("spotgpu_hp_first_queue", False),
+                                 manifest["options"]["spotgpu"]["hp_first_queue"])
+                raw = self.request(f"/api/download/{run_id}/events.csv").decode("utf-8-sig")
+                starts = [row["pod_id"] for row in csv.DictReader(io.StringIO(raw))
+                          if row["event"] == "start" and float(row["time_sec"]) == 1.0]
+                self.assertEqual(expected_starts, starts)
+
     def test_nonzero_measurement_start_excludes_warmup(self):
         node = "server_id,cluster_id,gpu_spec_public,gpu_count,cpu_capacity_cores\nn,c,H20,8,192\n"
         task = "pod_id,gpu_request,cpu_request_cores,submit_time_sec,service_sec\np,0,1,26,10\n"

@@ -159,8 +159,9 @@ GPU 档位切换会配入不同的完整模板，优先级构成也会随之变�
 ```powershell
 python -m vmagent.gpu.run --scene 01_03 --migration none --output outputs/gpu/01_03_none
 python -m vmagent.gpu.run --scene 01_03 --migration cheap_multi
-python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant hp_first --no-spotgpu-preemption --output outputs/gpu/02_04_off
-python -m vmagent.gpu.run --scene 02_04 --spotgpu-variant hp_first
+python -m vmagent.gpu.run --scene 02_04 --spotgpu-ablation no_preempt --output outputs/gpu/02_04_off
+python -m vmagent.gpu.run --scene 02_04
+python -m vmagent.gpu.run --scene 02_04 --spotgpu-ablation random_victim --output outputs/gpu/02_04_random_victim
 python -m vmagent.gpu.run --scene 03_04 --policy best_fit
 python tools/evaluate_scenarios.py --only 01_01 01_02 01_03 01_04 --opening-hours 3 --out outputs/gpu/opening_baselines.csv
 python tools/evaluate_scenarios.py --workers 2 --out outputs/gpu/scenario_baselines.csv
@@ -178,12 +179,22 @@ python -m unittest discover -s tests -p test_scenarios.py -v
 
 ## 评测口径
 
-GPU 和 CPU 占用从开窗开始积分，包含运行中的背景任务。正式任务等待与完成指标以窗口内的到达集合为分母或样本集合，开窗背景通过占用和释放资源影响这些任务。评测 CSV 的 `background_preemptions` 记录开窗背景任务被驱逐的次数，`preemptions` 记录全部驱逐次数。
+GPU 和 CPU 占用从开窗开始积分，包含运行中的背景任务。正式任务指标以窗口内的到达集合为样本；开窗背景不进入正式任务集合，但会占用与释放资源，也会被打断。
 
-首次启动等待等于事件日志中的首次启动时刻减去模拟提交时刻。300 秒启动率包含尚未启动的正式任务，P95 等待时间对已启动的正式任务计算。任务周转时间（JCT）等于 `finish_time_sec` 减去模拟提交时刻，仅对在仿真中完成的正式任务计算。
+抢占实验的主表只有三列，来自 `GpuSchedEnv.main_metrics()`（`tools/evaluate_scenarios.py` 把它们排在每行最前），因为一个抢占策略只有三件事需要交代：让谁的活开始、让谁的活变慢、丢掉多少已经算过的活。
 
-固定 `hp_first`（旧名 `paper_cost`，仍可用）的其他配置，复跑开窗后的前 24 小时。`02_02` 开启抢占时，开窗背景任务被驱逐 6 次，`02_03` 被驱逐 1 次。两组关闭抢占时，背景驱逐次数均为 0。
+| 主表列 | 口径 |
+|---|---|
+| `hp_gpu_start_rate_within_300s_pct` | 正式窗内到达的 HP GPU 任务中，300 秒内完成首次启动的比例。分母只包含**观察期完整**的样本：排空的运行以窗尾为截止，被 `max_sim_time` 或手动停止截断的运行以实际停止时刻为截止（CSV 的 `observation_horizon_sec` 记下用的是哪个），刚到截止点、还没机会启动的任务不进分母，否则这一列衡量的是窗口长度而不是策略。300 秒是本实验的阈值，不是论文结论 |
+| `lp_gpu_mean_jct_hours` | 正式窗内到达的 LP GPU 任务从提交到最终完成的平均周转时间，含首次排队、被抢占后重新排队、以及重做丢失的进度。样本跟踪到排空而不是截在窗尾，所以它是**已完成样本的均值**，必须与同一行的 `lp_gpu_completion_rate_pct` 一起读；`lp_gpu_not_arrived` 进一步说明截断时有多少样本根本没进过仿真 |
+| `preemption_loss_gpu_hours_window` | 被丢弃的"最后一个检查点之后"的工作量。逐次驱逐由事件日志重建（`eviction_losses`），裁剪到测量窗后按 GPU·秒累计，再换算 GPU·小时。开窗背景在窗内被丢掉的进度同样计入，那是策略对集群付出的真实代价 |
+
+其余列都是诊断，不进主表。`hp_gpu_response_p95_hours` 回答最慢的一批 HP 等了多久，与启动率不能互推：首响 P95 为 0 只说明九成以上的 HP 任务立刻就启动了，启动率仍会露出剩下那批等了超过 300 秒的任务。`cpu_only_response_p95_hours` 留给 CPU 与 GPU 混合压力的场景。`evictions`、`lossy_evictions`、`evicted_task_count`、`repeatedly_evicted_task_count` 描述打断本身，其中多数驱逐不损失任何进度，所以 `lossy_evictions` 通常小于 `evictions`。`gpu_effective_pct`、`cpu_reserved_pct`、`peak_queue` 描述整机占用。碎片整理那一族另有三个数一起读：`opening_large_gpu_n`、`opening_large_gpu_not_started`、`opening_large_gpu_p95_response_hours`，其中 P95 只描述已启动的部分，未启动数不在其中，短窗复测尤其依赖这一列判断首轮大任务是否被饿死。
+
+诊断列按**驱逐事件落在窗内**计数；整局累计仍在每次运行的 `summary.json` 里：`preemptions` 是含窗外在内的全部驱逐次数，`wasted_gpu_sec` 是全程损失，等于 CSV 的 `preemption_loss_gpu_hours_full` 乘 3600。`background_preemptions` 记录开窗背景任务在窗内被驱逐的次数。首次启动等待等于事件日志中的首次启动时刻减去模拟提交时刻，P95 只对已启动的正式任务计算。三列主表与归档实验 `experiments/preemption_20261107/harness.py` 的 `evaluate()` 在全 GPU 样本、窗口被完整观察时逐字段一致，由 `tests/test_gpu_environment.py` 钉住。两处口径是有意不同的：归档的 `groups["HP"]`、`groups["LP"]` 只按优先级分组、把纯 CPU 任务也算进去，新表只看 GPU 任务；归档按窗尾判定观察期是否完整，新表按实际停止时刻。混合工作负载或被截断的运行上，两者可以差很多，引用归档数字时不能直接换列名。
+
+SpotGPU 主策略和场景评测默认关闭 HP GPU 优先尝试。命令行加 `--spotgpu-hp-first-queue` 可为所有对照组统一开启，CSV 的 `hp_first_queue` 列记录这批结果用的是哪种队列。下面的命令使用归档实验的 HP 优先设置复跑开窗后的前 24 小时。归档中，开启抢占时 `02_02` 的开窗背景任务被驱逐 6 次，`02_03` 被驱逐 1 次；两组关闭抢占时均为 0。截到 24 小时的运行不会在窗外继续驱逐，所以这里的窗内计数与整局累计相同。
 
 ```powershell
-python tools/evaluate_scenarios.py --only 02_02 02_03 --opening-hours 24 --workers 2 --out outputs/gpu/window_start_preemption_validation.csv
+python tools/evaluate_scenarios.py --only 02_02 02_03 --opening-hours 24 --spotgpu-hp-first-queue --workers 2 --out outputs/gpu/window_start_preemption_validation.csv
 ```

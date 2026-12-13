@@ -7,7 +7,8 @@ from pathlib import Path
 
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, GpuSchedEnv, load_initial_placement, load_nodes, load_workload
 from .scenarios import DEFAULT_SCENE_ID, scenarios
-from .spotgpu import ALIASES as SPOTGPU_ALIASES, CPU_AWARE_MODES, VARIANTS as SPOTGPU_VARIANTS, VICTIM_PREFIXES, VICTIM_SELECTIONS, variant_override
+from .spotgpu import (ABLATIONS, ALIASES, CPU_AWARE_MODES, VARIANTS,
+                      VICTIM_PREFIXES, VICTIM_SELECTIONS, variant_override)
 
 
 def environment_stamp():
@@ -49,12 +50,8 @@ def main():
                              "does not get to re-place these, which is what makes the "
                              "defragmentation benchmark's starting state survive")
     parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"],
-                        help="node placement. Anti-fragmentation: best_fit (normalised GPU+CPU "
-                             "leftover) and spotgpu (paper's task packing + co-location + "
-                             "eviction history). Controls: first_fit (no optimisation), random "
-                             "(seeded lower bound), worst_fit (deliberately creates fragmentation "
-                             "— the negative control, not a candidate). spotgpu is a knob space "
-                             "whose DEFAULT is the paper's policy; best_fit is not that default")
+                        help="scheduling policy. spotgpu uses task packing, co-location, eviction "
+                             "history and cost-based preemption")
     parser.add_argument("--clock", choices=["realtime", "fast"])
     parser.add_argument("--speed", type=float, default=1., help="realtime simulated seconds per wall-clock second")
     parser.add_argument("--queue-policy", choices=["backfill", "fcfs"])
@@ -86,25 +83,24 @@ def main():
                         help="keep admitting other tasks while a plan is executing")
     parser.add_argument("--no-reserve-destination", action="store_false", dest="reserve_destination",
                         help="break before make: book the destination only when the move lands")
-    parser.add_argument("--spotgpu-variant", choices=sorted(SPOTGPU_VARIANTS) + sorted(SPOTGPU_ALIASES),
-                        default=None,
-                        help="load one of the five experiment presets as a knob bundle; explicit "
-                             "--spotgpu-* flags below override it. 'paper_cost' and "
-                             "'legacy_spotgpu' still resolve as deprecated aliases (to hp_first "
-                             "and to the plain default respectively) so archived reproduction "
-                             "commands keep working. Presets: hp_first, no_preempt, "
-                             "random_victim, paper_baseline, no_history")
-    parser.add_argument("--spotgpu-victim-selection", choices=VICTIM_SELECTIONS, default=None)
-    parser.add_argument("--spotgpu-victim-prefix", choices=VICTIM_PREFIXES, default=None,
-                        help="'gpu' is OSDI'26's literal prefix test sum(G_t)>=G_hp; "
-                             "'joint' is this engine's historical behaviour and the stricter one")
-    parser.add_argument("--spotgpu-hp-first-queue", action="store_true", default=None)
-    parser.add_argument("--spotgpu-placement-terms", default=None,
-                        help="comma separated prefix of packing,co_locate,history")
-    parser.add_argument("--spotgpu-cpu-aware", choices=CPU_AWARE_MODES, default=None,
-                        help="add CPU leftover to the packing term; 'none' is the paper")
-    parser.add_argument("--no-spotgpu-preemption", action="store_false", dest="spotgpu_preemption",
-                        default=None, help="keep SpotGPU's placement ranking but never evict")
+    spotgpu_options = parser.add_argument_group("SpotGPU options and ablation experiments")
+    experiment = spotgpu_options.add_mutually_exclusive_group()
+    experiment.add_argument("--spotgpu-ablation", choices=ABLATIONS,
+                            help="apply an ablation while keeping the selected queue order. "
+                                 "paper_baseline combines random victims and packing-only placement")
+    experiment.add_argument("--spotgpu-variant", choices=sorted(VARIANTS) + sorted(ALIASES), help=argparse.SUPPRESS)
+    spotgpu_options.add_argument("--spotgpu-hp-first-queue", action=argparse.BooleanOptionalAction,
+                                 help="try HP GPU tasks before the ordinary queue (default: off)")
+    spotgpu_options.add_argument("--spotgpu-victim-selection", choices=VICTIM_SELECTIONS, default=None)
+    spotgpu_options.add_argument("--spotgpu-victim-prefix", choices=VICTIM_PREFIXES, default=None,
+                                 help="'gpu' is OSDI'26's literal prefix test sum(G_t)>=G_hp. "
+                                      "'joint' requires both GPU and CPU (default)")
+    spotgpu_options.add_argument("--spotgpu-placement-terms", default=None,
+                                 help="comma separated prefix of packing,co_locate,history")
+    spotgpu_options.add_argument("--spotgpu-cpu-aware", choices=CPU_AWARE_MODES, default=None,
+                                 help="add CPU leftover to the packing term")
+    spotgpu_options.add_argument("--no-spotgpu-preemption", action="store_false", dest="spotgpu_preemption",
+                                 default=None, help="disable SpotGPU preemption")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     explicit_inputs = any((args.nodes, args.tasks, args.initial_placement))
@@ -127,12 +123,16 @@ def main():
     for key, value in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, preset.get(key, value))
-    spotgpu = variant_override(args.spotgpu_variant) if args.spotgpu_variant else {}
+    spotgpu = {}
+    if args.spotgpu_ablation:
+        spotgpu.update(ABLATIONS[args.spotgpu_ablation])
+    elif args.spotgpu_variant:
+        spotgpu = variant_override(args.spotgpu_variant)
     for key, value in [("victim_selection", args.spotgpu_victim_selection),
                        ("victim_prefix", args.spotgpu_victim_prefix),
-                       ("hp_first_queue", args.spotgpu_hp_first_queue or None),
+                       ("hp_first_queue", args.spotgpu_hp_first_queue),
                        ("placement_cpu_aware", args.spotgpu_cpu_aware),
-                       ("preemption", args.spotgpu_preemption if args.spotgpu_preemption is not None else None)]:
+                       ("preemption", args.spotgpu_preemption)]:
         if value is not None:
             spotgpu[key] = value
     if args.spotgpu_placement_terms is not None:
@@ -154,6 +154,8 @@ def main():
     try:
         env, metadata = make_environment(args.nodes, args.tasks,
                                          initial_placement=args.initial_placement, **options)
+        if args.policy == "spotgpu":
+            options["spotgpu"] = env.spotgpu
         print("Loaded {} nodes, {} unique pods; clock={}, policy={}".format(len(env.nodes), len(env.tasks), args.clock, args.policy), flush=True)
         try:
             env.run(args.policy)

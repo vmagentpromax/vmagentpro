@@ -46,7 +46,7 @@ class ExperimentEnv(GpuSchedEnv):
 
 | 留下的文件 | 作用 |
 |---|---|
-| `harness.py` | `ExperimentEnv`：六个命名变体的显式实现 + 事件派生指标（`evaluate()`）。**非冻结，见上** |
+| `harness.py` | `ExperimentEnv`：六个命名变体的显式实现 + 事件派生指标（`evaluate()`）。**非冻结，见上**。它的窗口口径（300 秒启动率、窗末完成率、窗内抢占损失）现在由 `vmagent/gpu/metrics.py` 的 `main_metrics()` 承担；两者在全 GPU、窗口被完整观察的样本上逐字段一致（由 `tests/test_gpu_environment.py` 钉住），归档口径含纯 CPU 任务且按窗尾判定观察期，混合或截断样本上不等价 |
 | `test_harness.py` | harness 的自测（`unittest`，不由 pytest 发现） |
 
 移走的 11 个脚本各自的作用（历史参考，原件不随仓库上传）：
@@ -65,15 +65,13 @@ class ExperimentEnv(GpuSchedEnv):
 | `finalize_report.py` | 收集全部已完成运行并审计 provenance；追加实验后重跑 |
 | `write_scenario_readmes.py` | 为每个生成场景写详细、实测的 README |
 
-**五个正式命名变体 + 两个弃用别名**（`harness.py:7` 的 `POLICIES`）：
+**历史预设及别名**（`harness.py:7` 的 `POLICIES`）：
 `hp_first`、`no_preempt`、`random_victim`、`paper_baseline`、`no_history`；
 旧名 `paper_cost`（= `hp_first`）与 `legacy_spotgpu`（= 空 override，即默认）仍可接受。
 
-2026-12-07 改名：`paper_cost` 名不副实——它与默认只差 `hp_first_queue`，而论文没给
-全局队列纪律，诚实名是 `hp_first`；`legacy_spotgpu` 是空 override，名字本身没有信息。
-正式表 `VARIANTS` 已收敛，旧名以 `spotgpu.py` 的 `ALIASES` 解析——**归档报告里的复现
-命令不改一个字仍然可跑**，这是不编辑任何已记哈希归档文件的前提下能做到的最大收敛。
-`tools/verify_spotgpu_variants.py` 对 5 个正式名 + 2 个别名逐一核对 harness 侧与旋钮侧。
+归档报告继续使用 `--spotgpu-variant`。其中 `hp_first`、`paper_cost` 及四个旧消融预设都开启 HP GPU 优先尝试。
+新实验用 `--spotgpu-ablation` 选消融，用 `--spotgpu-hp-first-queue` 独立选择 HP 优先，默认关闭。
+`tools/verify_spotgpu_variants.py` 逐一核对五个历史预设和两个别名的事件、任务记录与汇总结果。
 
 ### `spotgpu_demo/` —— 已整体移出（2026-12-06）
 

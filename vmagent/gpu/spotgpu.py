@@ -1,13 +1,10 @@
-"""SpotGPU as a set of orthogonal knobs, and the experiment variants as points in that space.
+"""Configuration for the SpotGPU policy and its ablation experiments.
 
-The engine used to have one hard-coded `spotgpu`, and the ten-scenario experiment suite had
-five more hand-named policies in `experiments/preemption_20261107/harness.py`. Naming
-worked as a research vocabulary but not as a coordinate system: `paper_cost` and
-`legacy_spotgpu` differ in *two* axes at once (queue discipline and victim tie-break), so
-their difference cannot be attributed, which is exactly what that suite's own report says
-about it. This module replaces the names with the axes they were secretly standing for.
+The main policy uses cost-based preemption, a joint GPU/CPU victim prefix,
+and all three placement terms. HP-first queueing is an independent option.
+Each ablation overrides specific defaults for a controlled comparison.
 
-Six knobs, defaults reproducing the engine's historical `spotgpu` exactly:
+Configuration fields:
 
     preemption              bool   whether HP tasks may evict LP spot tasks
     victim_selection        cost | random      OSDI'26 §4.2 uses cost; random is the
@@ -18,7 +15,7 @@ Six knobs, defaults reproducing the engine's historical `spotgpu` exactly:
                                   `joint` is the historical behaviour and `gpu` is
                                   the literal paper reading. Default keeps history;
                                   the difference is measured, not asserted.
-    hp_first_queue          bool   search HP GPU candidates before ordinary backfill.
+    hp_first_queue          bool   search HP GPU candidates before the ordinary queue.
                                   The paper does not specify a global queue rule, so
                                   this is a local experimental choice.
     placement_terms         tuple over (packing, co_locate, history), applied in that
@@ -43,34 +40,25 @@ TERMS = ("packing", "co_locate", "history")
 DEFAULTS = {"preemption": True, "victim_selection": "cost", "victim_prefix": "joint",
             "hp_first_queue": False, "placement_terms": TERMS, "placement_cpu_aware": "none"}
 
-# The experiment policies, expressed as knob values rather than as code branches.
-#
-# RENAMED 2026-12-07. The two names that were not real ablations are no longer
-# canonical, but they still resolve, as deprecated aliases, so every archived
-# reproduction command keeps running bit-identically:
-#
-#   paper_cost      -> hp_first. It differed from the default ONLY by
-#                      hp_first_queue=True, and the paper specifies no global queue
-#                      discipline, so "paper" in the name was wrong.
-#   legacy_spotgpu  -> removed from the table; the alias resolves to the empty
-#                      override, i.e. the engine default itself.
-VARIANTS = {
-    "hp_first": {"hp_first_queue": True},
-    "no_preempt": {"hp_first_queue": True, "preemption": False},
-    "random_victim": {"hp_first_queue": True, "victim_selection": "random"},
-    "paper_baseline": {"hp_first_queue": True, "victim_selection": "random",
-                       "placement_terms": ("packing",)},
-    "no_history": {"hp_first_queue": True, "placement_terms": ("packing", "co_locate")},
+ABLATIONS = {
+    "no_preempt": {"preemption": False},
+    "random_victim": {"victim_selection": "random"},
+    "no_history": {"placement_terms": ("packing", "co_locate")},
+    "paper_baseline": {"victim_selection": "random", "placement_terms": ("packing",)},
 }
 
-# Old name -> canonical name, or None for the empty override (= engine default).
-# Kept so archived commands (`--spotgpu-variant paper_cost` etc.) still resolve;
-# new work should use the canonical names.
+# The old --spotgpu-variant interface also enabled HP-first queueing.
+# Preserve that coupling for archived runs and the harness equivalence checks.
+VARIANTS = {
+    "hp_first": {"hp_first_queue": True},
+    **{name: {**options, "hp_first_queue": True} for name, options in ABLATIONS.items()},
+}
+
 ALIASES = {"paper_cost": "hp_first", "legacy_spotgpu": None}
 
 
 def variant_override(name):
-    """The knob-override dict behind a canonical name or a deprecated alias."""
+    """Return the overrides used by a historical preset or alias."""
     if name in ALIASES:
         target = ALIASES[name]
         return {} if target is None else dict(VARIANTS[target])

@@ -41,12 +41,9 @@ are NOT implemented here (M23 / M24). `migration.py` is a port of the collaborat
 independently designed reactive engine, not a variant of IPC; it differs on trigger,
 objective, search depth, partitioning, iteration, downtime and locked-task constraints.
 
-`spotgpu` is also a *knob space*, not a single policy: its placement ranking lives here,
-its preemption half in preemption.py, wired together only by `GpuSchedEnv.run("spotgpu")`
-setting `preempt_enabled`. The default knobs are the paper's SpotGPU; changing them moves
-away from it. In particular `best_fit` is NOT the default `spotgpu` — measured on four
-real scenario slices they differ on 3,825-3,999 of 4,000 placement decisions. `best_fit`
-equals `spotgpu` only at {preemption: off, placement_terms: ("packing",),
+`GpuSchedEnv.run("spotgpu")` combines this ranking with the cost-based preemption policy
+in preemption.py. Experiments can vary the placement terms or the preemption rule.
+`best_fit` matches SpotGPU configured with {preemption: off, placement_terms: ("packing",),
 placement_cpu_aware: "sum"}, verified decision-for-decision on 32,000 decisions.
 """
 

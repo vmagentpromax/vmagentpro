@@ -69,6 +69,11 @@ async function upload(kind) {
 
 $("nodes-file").addEventListener("change", () => upload("nodes"));
 $("tasks-file").addEventListener("change", () => upload("tasks"));
+$("policy").addEventListener("change", updateSpotGpuOptions);
+
+function updateSpotGpuOptions() {
+  $("spotgpu-queue-options").hidden = $("policy").value !== "spotgpu";
+}
 
 function clearDatasetSelection() {
   document.querySelectorAll("#builtin-datasets .btn.selected").forEach(b => b.classList.remove("selected"));
@@ -98,6 +103,8 @@ async function selectDataset(button) {
       const field = $(id);
       if (field) field.value = result.config[key];
     }
+    $("spotgpu-hp-first-queue").value = "false";
+    updateSpotGpuOptions();
     clearDatasetSelection();
     button.classList.add("selected");
     $("nodes-source").textContent = "仓库内置服务器表：" + result.nodes_filename + " · " + result.node_count + " 条";
@@ -122,6 +129,7 @@ $("run").onclick = async () => {
       policy:$("policy").value,
       clock:$("clock").value,
       queue_policy:$("queue-policy").value,
+      spotgpu_hp_first_queue:$("spotgpu-hp-first-queue").value === "true",
       seed:Number($("seed").value),
       measurement_start_seconds:Number($("measurement-start").value),
       measurement_seconds:Number($("measurement").value),

@@ -194,37 +194,57 @@ env.export("outputs/gpu/my-policy")
 许可见 `LICENSE`。
 
 
-## 8.1 SpotGPU 的六个开关
+## 8.1 SpotGPU 主策略与消融实验
 
-`spotgpu` 不再是一个写死的策略，而是六个正交开关的一组取值（定义与出处都在 `vmagent/gpu/spotgpu.py`）。**默认值等于本仓库历史上那个 `spotgpu`**，所以不写任何开关时结果与以前逐位相同。
+`--policy spotgpu` 运行主策略。普通放置依次使用 GPU 打包、同类共置和驱逐历史。HP GPU 任务需要抢占时，按检查点损失选择 LP GPU 任务，并要求目标节点的 GPU 与 CPU 都能满足请求。
+
+**HP GPU 优先尝试默认关闭**，先按所选普通队列规则调度。可在网页选择 SpotGPU 后开启“HP GPU 优先尝试”，或用 `--spotgpu-hp-first-queue`。开启后先尝试各需求组的 HP GPU 队首，直接放不下时再考虑抢占。比较消融时，各组应使用相同的队列设置。
+
+| `--spotgpu-ablation` | 相对于主策略的改动 |
+|---|---|
+| `no_preempt` | 关闭抢占 |
+| `random_victim` | 改为随机选受害者 |
+| `no_history` | 从普通放置排序中去掉驱逐历史 |
+| `paper_baseline` | 组合对照，随机选受害者，普通放置只做 GPU 打包 |
+
+```powershell
+python -m vmagent.gpu.run --scene 02_04 --policy spotgpu
+python -m vmagent.gpu.run --scene 02_04 --policy spotgpu --spotgpu-hp-first-queue --output outputs/gpu/02_04_hp_first
+python -m vmagent.gpu.run --scene 02_04 --policy spotgpu --spotgpu-ablation random_victim --output outputs/gpu/02_04_random_victim
+```
+
+`--spotgpu-variant` 仍接受归档命令中的旧预设。旧预设 `hp_first`、`paper_cost` 及旧消融名自带 HP 优先，`legacy_spotgpu` 使用主策略默认配置。新实验使用 `--spotgpu-ablation`，并通过独立开关选择队列规则。显式参数可覆盖预设值。
+
+高级配置字段和默认值定义在 `vmagent/gpu/spotgpu.py`。
 
 | 开关 | 取值 | 默认 | 含义与依据 |
 |---|---|---|---|
 | `preemption` | 开 / 关 | 开 | HP 是否可以驱逐 LP。关掉就是"只用 SpotGPU 的放置排名、不抢占" |
 | `victim_selection` | `cost` / `random` | `cost` | 受害者按论文 §4.2 的损失成本 `C_t=G_t·(now−τ_ck)` 选，还是随机选。随机是论文自己用的对照 |
 | `victim_prefix` | `joint` / `gpu` | `joint` | 驱逐前缀的停止条件。`joint` 要求 GPU 与 CPU 都补足（本引擎历史行为）；`gpu` 是论文字面的 `Σ G_t ≥ G_hp`，只看 GPU 就停 |
-| `hp_first_queue` | 开 / 关 | 关 | 是否先扫各需求组的 HP 队首再走普通 backfill。论文没给全局队列规则，这是本地实验规则 |
+| `hp_first_queue` | 开 / 关 | 关 | 是否先扫各需求组的 HP GPU 队首再走普通队列。这是本仓库的队列选项 |
 | `placement_terms` | `packing` / `co_locate` / `history` 的前缀 | 三者全开 | 论文 §4.2.1 的三项排序，按顺序只破上一项的平局。去掉尾部就是论文的消融基线 |
 | `placement_cpu_aware` | `none` / `sum` / `lexicographic` | `none` | 打包项要不要看 CPU。`none` 是论文（只看空闲 GPU）；`sum` 与本引擎 `best_fit` 同形（归一化求和）；`lexicographic` 与碎片整理 benchmark 同形（GPU 优先、CPU 只破平） |
-
-命令行用法：
-
-```bash
-python -m vmagent.gpu.run --policy spotgpu --spotgpu-variant hp_first ... ^
-  --spotgpu-victim-prefix gpu --spotgpu-cpu-aware sum
-```
-
-`--spotgpu-variant` 先装入一组预设开关（`hp_first` / `no_preempt` / `random_victim` /
-`paper_baseline` / `no_history`），后面的显式 `--spotgpu-*` 再逐项覆盖。
-旧名 `paper_cost` 与 `legacy_spotgpu` 仍作为**弃用别名**被接受（分别等于 `hp_first` 与
-默认值），归档报告里的复现命令因此逐字可跑；`tools/verify_spotgpu_variants.py`
-对全部五个正式名加两个别名逐字段核对过"开关组合 == harness 子类实现"。
 
 **为什么把论文字面读法做成非默认。** 论文的 `Σ G_t ≥ G_hp` 只提 GPU，但本引擎是建模 CPU 的：
 如果照字面只看 GPU 就停止驱逐，可能落到一个 CPU 根本放不下的节点。所以 `gpu` 选项**不会**允许超订，
 它改变的是"驱逐几个、代价多少"——`gpu` 驱逐更少然后可能放弃该节点，`joint` 继续驱逐直到 CPU 也够、
 付出更高代价但成功。在 CPU 已经 100% 预留、H20 池还有 38% GPU 空着的场景 F 上，这个区别不小，
 实测数字见 `tools/measure_spotgpu_cpu_axes.py` 的输出。
+
+### 评价指标
+
+主表三列，定义在 `GpuSchedEnv.main_metrics()`，由 `tools/evaluate_scenarios.py` 排在每行最前：
+
+| 列 | 回答的问题 |
+|---|---|
+| HP GPU 300 秒启动率 | 抢占让更多高优 GPU 任务及时开跑了吗 |
+| LP GPU 平均周转时间 | 低优 GPU 任务从提交到最终完成多付了多少时间 |
+| 窗口内抢占损失（GPU·小时） | 被打断的任务丢掉了多少检查点之后的工作 |
+
+三列都按测量窗算，而不是按整局。启动率的分母只包含观察期完整的样本，运行被提前截断时以停止时刻而不是窗尾判定；LP 周转时间是**已完成样本的均值**，必须和同行的窗末完成率一起读；抢占损失由事件日志逐次重建，开窗背景在窗内丢掉的进度也计入。首响 P95、驱逐次数、受害任务数、重复驱逐、预留率和峰值都退到诊断列。完整口径与依据见[场景索引](scenarios/00_INDEX.md)的评测口径一节。
+
+`main_metrics()` 不在 `summary()` 里：`snapshot()` 在运行中反复调用 `summary()`，而这三列要扫整条事件流；分开还让归档的 `summary.json` 逐字段对比继续有效。
 
 ## 8.2 迁移（碎片整理）开关
 
@@ -283,7 +303,7 @@ vmagent/gpu/static/           可视化网页
 launcher.bat                  GPU 前端启动器（唯一实现；另外 3 个 .bat 各是一行转调）
 tools/ab_engine_diff.py       新旧引擎等价性核对：summary + 全部 records + 全部 events 精确比对
 tools/verify_golden_runs.py   按归档 manifest 重跑 14 组场景 F golden 并逐字段对比
-tools/verify_spotgpu_variants.py 六开关实现 vs 原子类实现，逐字段核对六个变体
+tools/verify_spotgpu_variants.py 逐字段核对历史 SpotGPU 预设与实验实现
 tools/audit_metric_derivations.py 四处"预留 GPU·秒"算法互相对比（M1 收敛的依据）
 tools/trace_fidelity_probe.py     上游 ASI v2026 trace 的延迟与利用率实测
 tools/extract_scene_truth_from_trace.py 把某个场景用过的机器在 trace 里的观测行取回来

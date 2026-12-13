@@ -13,6 +13,13 @@ reservation, not execution. That caveat is repeated inside `summary()` under an
 explicit key because the distinction is the single most misread thing about this
 project's output.
 
+The third family, `main_metrics()`, is not part of `summary()`: it reports *per-cohort
+task outcomes* over the measurement window, which is what a preemption experiment is
+actually judged on. Keeping it out of `summary()` costs nothing (it is derived on demand
+from the same event trace) and buys two things: `snapshot()` polls `summary()` while a run
+is in flight, so the event scan below does not run per poll, and the archived
+`summary.json` files that `tools/verify_golden_runs.py` diffs field by field stay valid.
+
 `_integrate_to` is called from the clock on every advance, and `_record` from every
 state transition; both must stay cheap, so the per-node loops here are the reason
 the ledger is incremental rather than recomputed.
@@ -85,6 +92,34 @@ def integrate_events(events, field, window=None):
         if right > left:
             area += events[index][field]*(right-left)
     return area
+
+
+def eviction_losses(events, gpu_by_pid, checkpoint_interval):
+    """Every discarded work interval an eviction caused, rebuilt from the event trace.
+
+    `_evict` preserves whole checkpoints and throws the tail away, so evicting a task
+    that ran from `start` to `end` loses `[ck, end)` where
+    `ck = start + floor((end-start)/interval) * interval`. `gpu_by_pid` maps a pod to the
+    GPUs it holds. Yields `(pod_id, gpu, ck, end)` in event order.
+
+    This has to come from the events rather than from `records[pid]["wasted_sec"]`
+    because the record only holds the episode total: a loss that is to be clipped to a
+    measurement window needs the interval itself. The unclipped sum is pinned against
+    `wasted_gpu_sec` by `SpotGpuMainMetricTests` in `tests/test_gpu_environment.py`.
+    """
+    open_at = {}
+    for event in events:
+        pid, kind, when = event["pod_id"], event["event"], event["time_sec"]
+        if pid is None:
+            continue
+        if kind == "start":
+            open_at[pid] = when
+        elif kind == "preempt" and pid in open_at:
+            start = open_at.pop(pid)
+            ck = start + int((when-start)//checkpoint_interval)*checkpoint_interval
+            yield pid, gpu_by_pid[pid], ck, when
+        elif kind == "complete":
+            open_at.pop(pid, None)
 
 
 def percentile_nearest_rank(ordered, fraction):
@@ -297,6 +332,126 @@ class MetricsMixin:
                 "fragmentation_share_of_classified": (counts["fragmentation"]/classified
                                                       if classified else 0.),
                 "classification_is_instant_state_not_permanence": True}
+
+    def main_metrics(self, slo_sec=300.):
+        """The numbers the SpotGPU preemption table reports, over the measurement window.
+
+        Three headline columns, because a preemption policy has three effects a reader
+        has to weigh and nothing else: it lets HP work start, it delays LP work to do
+        so, and it throws LP work away.
+
+        - `hp_gpu_start_rate_within_slo` - did most HP GPU work get going in time? Its
+          denominator is the *mature* cohort: formal HP GPU arrivals given their full
+          `slo_sec` observation before the run stopped being able to show it. A task that
+          arrived ten seconds before the horizon has been denied nothing yet, so counting
+          it as a miss would charge the policy for the length of the experiment instead of
+          its behaviour; on a run cut short the horizon is the stop instant, not the window
+          end, or a five-second run reports 0%. The threshold is an experiment choice, not
+          a paper claim.
+        - `lp_gpu_mean_jct_sec` - what did LP work pay, from formal arrival to final
+          completion, so it includes first queueing, re-queueing after an eviction and
+          redoing the lost tail. The cohort is tracked to drain rather than cut at the
+          window, which makes the mean sensitive to truncation, so
+          `lp_gpu_completion_rate_at_cutoff` is reported beside it: it says how much of
+          the cohort a run that stopped early had not yet let finish.
+        - `preemption_loss_gpu_sec_window` - how much work was discarded, in GPU·seconds
+          inside the window. It counts every eviction the window contains, including
+          evictions of `initial_placement` background pods: their lost work is a real
+          cost of the policy even though those pods are not part of the HP/LP cohorts.
+          The unclipped episode total stays available as `..._full`.
+
+        All three are re-derived from the event trace instead of read off `records`,
+        because `records[pid]["start_time_sec"]` is overwritten by every restart and
+        `wasted_sec` is an episode total; see `run_segments` and `eviction_losses`.
+
+        The archived suite computes the same shapes in
+        `experiments/preemption_20261107/harness.py`, and `tests/test_gpu_environment.py`
+        checks the two agree field for field - on an all-GPU cohort over a fully observed
+        window, which is what that test builds and what the preemption scenarios are.
+        Two deliberate differences mean the equality does not extend to any sample: the
+        harness `groups["HP"]`/`groups["LP"]` cohorts are priority-only and therefore
+        include CPU-only pods, and it judges maturity against the window end rather than
+        the stop instant. On a mixed workload the two can disagree by a wide margin.
+        """
+        window = (self.measure_start, self.measure_end)
+        first = {pid: min(start for start, _, _ in runs)
+                 for pid, runs in run_segments(self.events).items()}
+        # Formal arrivals only: a pod that came in through `initial_placement` was
+        # placed by the input, so how long it waited is not this policy's decision.
+        formal = [task for task in self.tasks if task.pod_id not in self.initial_placement
+                  and window[0] <= task.submit_time < window[1]]
+
+        def response_p95(tasks):
+            waited = sorted(first[task.pod_id]-task.submit_time for task in tasks
+                            if task.pod_id in first)
+            return (percentile_nearest_rank(waited, .95) if waited else None), len(waited)
+
+        hp_gpu = [task for task in formal if task.gpu > 0 and task.priority == "HP"]
+        lp_gpu = [task for task in formal if task.gpu > 0 and task.priority == "LP"]
+        # `drained` means the event heap is empty, so every task has already reached a
+        # final state and the whole cohort is judgeable. Any other end reason is a cut:
+        # the simulation stopped at `current_time`, and a task that had not arrived by
+        # then, or had seconds rather than the full SLO left, has been denied its
+        # observation rather than failed it. Judging maturity against the window instead
+        # of against the horizon is how a five-second run reported a 0% start rate.
+        horizon = window[1] if self.end_reason == "drained" else min(window[1], self.current_time)
+        mature = [task for task in hp_gpu if task.submit_time+slo_sec <= horizon]
+        on_time = sum(1 for task in mature if task.pod_id in first
+                      and first[task.pod_id]-task.submit_time <= slo_sec)
+        completed = [task for task in lp_gpu
+                     if self.records[task.pod_id]["status"] == "completed"]
+        jct = [self.records[task.pod_id]["finish_time_sec"]-task.submit_time
+               for task in completed]
+        at_cutoff = sum(1 for task in completed
+                        if self.records[task.pod_id]["finish_time_sec"] <= window[1])
+        losses = list(eviction_losses(self.events,
+                                      {task.pod_id: task.gpu for task in self.tasks},
+                                      self.checkpoint_interval))
+        # The last element of each tuple is the instant the eviction happened, which is
+        # what places it inside or outside the window. `summary()["preemptions"]` stays
+        # the episode total, so a tail drained after the window is visible there and not
+        # here; the two are named differently on purpose.
+        in_window = [entry for entry in losses if window[0] <= entry[3] < window[1]]
+        window_loss = sum(gpu*interval_overlap(lost_at, lost_until, *window)
+                          for _, gpu, lost_at, lost_until in losses)
+        evicted = {}
+        for pid, _, _, _ in in_window:
+            evicted[pid] = evicted.get(pid, 0)+1
+        hp_p95, hp_started = response_p95(hp_gpu)
+        cpu_p95, _ = response_p95([task for task in formal if task.gpu == 0])
+        gpu_p95, _ = response_p95([task for task in formal if task.gpu > 0])
+        return {"slo_sec": slo_sec, "formal_task_count": len(formal),
+                "observation_horizon_sec": horizon,
+                # `None` where the window contains no sample to judge, which a reader
+                # must not be able to misread as a rate of zero.
+                "hp_gpu_start_rate_within_slo": on_time/len(mature) if mature else None,
+                "hp_gpu_cohort": len(hp_gpu),
+                "hp_gpu_slo_cohort": len(mature), "hp_gpu_slo_missed": len(mature)-on_time,
+                "hp_gpu_started": hp_started,
+                "lp_gpu_mean_jct_sec": sum(jct)/len(jct) if jct else None,
+                "lp_gpu_cohort": len(lp_gpu), "lp_gpu_completed": len(completed),
+                # On a cut run the cohort can hold pods that never even arrived, so the
+                # completion rate below is not only "started but did not finish".
+                "lp_gpu_not_arrived": sum(1 for task in lp_gpu
+                                          if self.records[task.pod_id]["status"] == "not_arrived"),
+                "lp_gpu_completion_rate_at_cutoff": (at_cutoff/len(lp_gpu) if lp_gpu else None),
+                "preemption_loss_gpu_sec_window": window_loss,
+                "preemption_loss_gpu_hours_window": window_loss/3600.,
+                "preemption_loss_gpu_sec_full": sum(gpu*(lost_until-lost_at)
+                                                    for _, gpu, lost_at, lost_until in losses),
+                "evictions": len(in_window),
+                "lossy_evictions": sum(1 for _, _, lost_at, lost_until in in_window
+                                       if lost_until-lost_at > EPS),
+                "evicted_task_count": len(evicted),
+                "repeatedly_evicted_task_count": sum(1 for count in evicted.values() if count > 1),
+                "background_evictions": sum(1 for pid, _, _, _ in in_window
+                                            if pid in self.initial_placement),
+                "evictions_are_window_not_episode": True,
+                "hp_gpu_response_p95_sec": hp_p95, "gpu_response_p95_sec": gpu_p95,
+                "cpu_only_response_p95_sec": cpu_p95,
+                "run_drained": self.end_reason == "drained",
+                "cohorts_exclude_initial_placement_pods": True,
+                "preemption_loss_includes_background_pods": True}
 
     def summary(self):
         with self.lock:

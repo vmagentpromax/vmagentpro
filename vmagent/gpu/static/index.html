@@ -108,6 +108,16 @@
         <small>资源不足时，是否允许后面的小任务越过队首。</small>
       </label>
 
+      <div id="spotgpu-queue-options" hidden>
+        <label class="field">SpotGPU · HP GPU 优先尝试
+          <select id="spotgpu-hp-first-queue">
+            <option value="false">关闭</option>
+            <option value="true">开启</option>
+          </select>
+          <small>关闭时先按普通队列尝试调度。开启时先尝试启动等待中的 HP GPU 任务。</small>
+        </label>
+      </div>
+
       <label class="field">碎片整理方式（事后补救）
         <select id="migration">
           <option value="none">关闭</option>

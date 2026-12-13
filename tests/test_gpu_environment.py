@@ -10,8 +10,8 @@ from collections import OrderedDict
 from pathlib import Path
 
 from vmagent.gpu.environment import GpuSchedEnv, NodeSpec, TaskSpec, DEFAULT_TASKS, EPS, ROOT, load_workload, load_nodes
-from vmagent.gpu.metrics import (integrate_events, interval_overlap, percentile_linear,
-                                 percentile_nearest_rank, run_segments)
+from vmagent.gpu.metrics import (eviction_losses, integrate_events, interval_overlap,
+                                 percentile_linear, percentile_nearest_rank, run_segments)
 
 
 def task(pid, gpu, cpu, arrival=0., service=1., model="H20"):
@@ -915,6 +915,24 @@ class SpotGpuKnobTests(unittest.TestCase):
     the ranking terms are decisions made at one instant, and a hand-built state shows
     them without a scenario accidentally re-timing them.
     """
+    def test_ablations_keep_the_main_queue_default(self):
+        from vmagent.gpu.spotgpu import ABLATIONS, resolve, variant_override
+
+        main = resolve()
+        self.assertFalse(main["hp_first_queue"])
+        expected = {
+            "no_preempt": {"preemption": False},
+            "random_victim": {"victim_selection": "random"},
+            "no_history": {"placement_terms": ("packing", "co_locate")},
+            "paper_baseline": {"placement_terms": ("packing",), "victim_selection": "random"},
+        }
+        self.assertEqual(expected, ABLATIONS)
+        for name, overrides in ABLATIONS.items():
+            with self.subTest(ablation=name):
+                self.assertEqual({**main, **expected[name]}, resolve(overrides))
+                self.assertEqual(resolve({**overrides, "hp_first_queue": True}),
+                                 resolve(variant_override(name)))
+
     def staged(self, **knobs):
         node = NodeSpec("n1", "cluster", "H20", 8., 8.)
         tasks = [TaskSpec("cheap_gpu", 6., 0.5, ("H20",), 0., 100., "LP"),
@@ -1006,6 +1024,156 @@ class SpotGpuKnobTests(unittest.TestCase):
                       {"unknown": 1}):
             with self.assertRaises(ValueError, msg=str(knobs)):
                 GpuSchedEnv([node], tasks, clock="fast", spotgpu=knobs)
+
+
+class SpotGpuMainMetricTests(unittest.TestCase):
+    """`main_metrics` is what the preemption table is read from, so its denominators are pinned.
+
+    One 8-GPU/8-core node, checkpoints every 10 s, so a victim evicted 25 s after it
+    started loses 5 s of work (5 s x 8 GPUs = 40 GPU·s). Every case below is small enough
+    that the expected number can be written down by hand, which is the point: the whole
+    reason these three metrics were rewritten is that the archived columns mixed two
+    denominators and could not be checked against a trace this short.
+    """
+    def task(self, pid, priority, arrival=0., service=60.):
+        return TaskSpec(pid, 8., 8., ("H20",), arrival, service, priority)
+
+    def env(self, tasks, window, **options):
+        settings = dict(clock="fast", measurement_window=window, checkpoint_interval=10.,
+                        max_sim_time=100000., queue_policy="backfill", seed=42)
+        settings.update(options)
+        return GpuSchedEnv([NodeSpec("n1", "cluster", "H20", 8., 8.)], tasks, **settings)
+
+    def test_eviction_losses_keeps_only_the_tail_after_the_last_checkpoint(self):
+        # The primitive, without a scheduler in the way: 25 s of a 10 s checkpoint
+        # cadence preserves two checkpoints and loses the last five seconds.
+        events = [{"pod_id": "p", "event": "start", "time_sec": 0.},
+                  {"pod_id": "p", "event": "preempt", "time_sec": 25.},
+                  {"pod_id": "p", "event": "start", "time_sec": 26.},
+                  {"pod_id": "p", "event": "complete", "time_sec": 30.}]
+        self.assertEqual([("p", 8., 20., 25.)], list(eviction_losses(events, {"p": 8.}, 10.)))
+
+    def test_the_slo_denominator_drops_samples_the_window_cannot_judge(self):
+        # The run stops at the window edge, so `late` (arriving at 38 against a 5 s SLO)
+        # never gets an opportunity to start. The old whole-cohort denominator scores it
+        # a miss and reads 50%; a sample the window cannot judge is left out and it reads
+        # 100%, which is what the policy actually did to the HP work it had time to see.
+        env = self.env([self.task("spot", "LP", service=60),
+                        self.task("urgent", "HP", arrival=25, service=30),
+                        self.task("late", "HP", arrival=38, service=1)], (0., 40.),
+                       max_sim_time=40.)
+        env.run("spotgpu")
+        main = env.main_metrics(slo_sec=5)
+        self.assertEqual(2, main["hp_gpu_cohort"])
+        self.assertEqual(1, main["hp_gpu_slo_cohort"])
+        self.assertEqual(1, main["hp_gpu_started"])
+        self.assertEqual(0, main["hp_gpu_slo_missed"])
+        self.assertEqual(1.0, main["hp_gpu_start_rate_within_slo"])
+        # The same truncation is disclosed rather than hidden: the LP cohort has no
+        # completed member, so its mean JCT is undefined and the completion rate says so.
+        self.assertEqual(0, main["lp_gpu_completed"])
+        self.assertIsNone(main["lp_gpu_mean_jct_sec"])
+        self.assertEqual(0.0, main["lp_gpu_completion_rate_at_cutoff"])
+
+    def test_the_window_loss_excludes_an_eviction_after_the_window(self):
+        env = self.env([self.task("spot", "LP", service=100),
+                        self.task("a1", "HP", arrival=25, service=1),
+                        self.task("a2", "HP", arrival=45, service=1)], (0., 30.))
+        summary = env.run("spotgpu")
+        main = env.main_metrics(slo_sec=5)
+        # First eviction loses 5 s at 8 GPUs inside the window; the second loses 9 s at
+        # 45 s, which the window cannot see. `summary` keeps the episode total.
+        self.assertAlmostEqual(40., main["preemption_loss_gpu_sec_window"])
+        self.assertAlmostEqual(112., main["preemption_loss_gpu_sec_full"])
+        self.assertAlmostEqual(summary["wasted_gpu_sec"], main["preemption_loss_gpu_sec_full"])
+        self.assertEqual(1, main["evictions"])
+        self.assertEqual(2, summary["preemptions"])
+
+    def test_background_losses_count_without_entering_the_cohorts(self):
+        # A pod that came in through `initial_placement` never queued, so it is not
+        # evidence about the policy's queueing - but work thrown away inside the window
+        # is a cost the policy imposed either way.
+        env = self.env([self.task("bg", "LP", service=60),
+                        self.task("urgent", "HP", arrival=25, service=5)], (0., 40.),
+                       initial_placement={"bg": "n1"})
+        env.run("spotgpu")
+        main = env.main_metrics(slo_sec=5)
+        self.assertEqual(1, main["formal_task_count"])
+        self.assertEqual(0, main["lp_gpu_cohort"])
+        self.assertEqual(1, main["background_evictions"])
+        self.assertAlmostEqual(40., main["preemption_loss_gpu_sec_window"])
+
+    def test_a_cohort_with_no_sample_is_none_rather_than_zero(self):
+        env = self.env([self.task("spot", "LP", service=5)], (0., 10.))
+        env.run("first_fit")
+        main = env.main_metrics()
+        self.assertEqual(0, main["hp_gpu_slo_cohort"])
+        self.assertIsNone(main["hp_gpu_start_rate_within_slo"])
+        self.assertIsNone(main["hp_gpu_response_p95_sec"])
+        self.assertEqual(0, main["preemption_loss_gpu_sec_window"])
+
+    def test_a_cut_run_stops_scoring_tasks_it_never_observed(self):
+        # The window says 400 s, the simulation stopped at 5. `h2` had not arrived and
+        # `h1` had four seconds of a 300 s observation, yet both are mature by the window
+        # end, so judging against the window scored the cohort 0% started - a number about
+        # the cut, not about the policy.
+        env = self.env([self.task("blocker", "LP", service=8),
+                        self.task("later_lp", "LP", arrival=30, service=1),
+                        self.task("h1", "HP", arrival=1, service=1),
+                        self.task("h2", "HP", arrival=20, service=1)], (0., 400.),
+                       max_sim_time=5.)
+        env.run("first_fit")
+        main = env.main_metrics()
+        self.assertEqual(5., main["observation_horizon_sec"])
+        self.assertEqual(2, main["hp_gpu_cohort"])
+        self.assertEqual(0, main["hp_gpu_slo_cohort"])
+        self.assertIsNone(main["hp_gpu_start_rate_within_slo"])
+        # The same cut is disclosed for the LP cohort rather than folded into its rate.
+        self.assertEqual(1, main["lp_gpu_not_arrived"])
+        self.assertEqual(2, main["lp_gpu_cohort"])
+        self.assertIsNone(main["lp_gpu_mean_jct_sec"])
+
+    def test_a_drained_run_judges_the_whole_cohort_before_the_window_closes(self):
+        # Drain means no future arrival is pending, so a task that never started has
+        # genuinely failed its SLO even when the run ended long before the window did.
+        env = self.env([self.task("spot", "LP", service=60),
+                        self.task("urgent", "HP", arrival=25, service=30),
+                        self.task("late", "HP", arrival=380, service=1)], (0., 400.))
+        summary = env.run("spotgpu")
+        main = env.main_metrics()
+        self.assertEqual("drained", summary["end_reason"])
+        self.assertEqual(400., main["observation_horizon_sec"])
+        self.assertEqual(1, main["hp_gpu_slo_cohort"])
+
+    def test_the_archived_harness_computes_the_same_three_numbers(self):
+        # The archived suite owns a second copy of these definitions because its results
+        # record harness_sha256. Same reasoning as `percentile`: the test is what stops
+        # the copy from becoming a third definition.
+        #
+        # It agrees because this scene is all-GPU and fully observed. The harness cohorts
+        # are priority-only, so its `groups["HP"]` also counts CPU-only pods, and it
+        # measures maturity against the window end rather than the stop instant; on a
+        # mixed or cut sample the two definitions part ways on purpose.
+        sys.path.insert(0, str(ROOT / "experiments/preemption_20261107"))
+        from harness import evaluate
+        env = self.env([self.task("spot", "LP", service=60),
+                        self.task("urgent", "HP", arrival=25, service=30),
+                        self.task("late", "HP", arrival=380, service=1)], (0., 400.))
+        env.run("spotgpu")
+        main, result = env.main_metrics(), evaluate(env)[0]
+        groups = result["groups"]
+        self.assertEqual(groups["HP"]["response_slo_300s_denominator"], main["hp_gpu_slo_cohort"])
+        self.assertEqual(1-groups["HP"]["response_slo_300s_violation_ratio"],
+                         main["hp_gpu_start_rate_within_slo"])
+        self.assertAlmostEqual(result["wasted_gpu_hours_window"]*3600,
+                               main["preemption_loss_gpu_sec_window"])
+        self.assertAlmostEqual(result["wasted_gpu_hours_full_run"]*3600,
+                               main["preemption_loss_gpu_sec_full"])
+        self.assertAlmostEqual(groups["LP"]["jct_mean_sec_completed"],
+                               main["lp_gpu_mean_jct_sec"])
+        self.assertEqual(groups["LP"]["completion_rate_at_cutoff"],
+                         main["lp_gpu_completion_rate_at_cutoff"])
+        self.assertEqual(result["preemption_victims_window"], main["evictions"])
 
 
 class MetricDefinitionTests(unittest.TestCase):

@@ -1,4 +1,10 @@
-"""Compare fixed-input baselines in a numbered suite, using formal arrival cohorts."""
+"""Compare fixed-input baselines in a numbered suite, using formal arrival cohorts.
+
+One row per (scenario, baseline). The columns come in two blocks, in this order: the
+three that a preemption result is read from, then the diagnostics that explain them.
+See `GpuSchedEnv.main_metrics` for what each one means and why the denominators are
+chosen the way they are.
+"""
 import argparse
 import csv
 import json
@@ -10,11 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from vmagent.gpu.metrics import percentile_nearest_rank
 from vmagent.gpu.run import make_environment
-from vmagent.gpu.spotgpu import VARIANTS
+from vmagent.gpu.spotgpu import ABLATIONS
+
+
+def hours(seconds):
+    """Empty cell, not a zero, when the window had no sample to average over."""
+    return "" if seconds is None else round(seconds/3600., 4)
+
+
+def pct(fraction):
+    return "" if fraction is None else round(100*fraction, 3)
 
 
 def compare_case(job):
-    path, preset, opening_hours = job
+    path, preset, opening_hours, hp_first_queue = job
     manifest = json.loads(path.read_text(encoding="utf-8"))
     inputs = {key: path.parent / name for key, name in manifest["inputs"].items()}
     options = manifest["run"].copy()
@@ -30,57 +45,78 @@ def compare_case(job):
         options["migration"] = preset
     elif preset in ("preempt_on", "preempt_off", "random_victim"):
         policy = "spotgpu"
-        options["spotgpu"] = {**VARIANTS["hp_first"], "preemption": preset != "preempt_off"}
-        if preset == "random_victim":
-            options["spotgpu"]["victim_selection"] = "random"
+        ablation = "no_preempt" if preset == "preempt_off" else preset
+        options["spotgpu"] = {**ABLATIONS.get(ablation, {}), "hp_first_queue": hp_first_queue}
     else:
         policy = preset
     env, _ = make_environment(inputs["nodes"], inputs["tasks"], inputs["initial_placement"], **options)
     summary = env.run(policy)
+    main = env.main_metrics()
     first = {}
     for event in env.events:
         if event["event"] == "start":
             first.setdefault(event["pod_id"], event["time_sec"])
-
-    background = env.initial_placement
-    formal = [task for task in env.tasks
-              if task.pod_id not in background and start <= task.submit_time < end]
+    # The defragmentation suite is judged on the 4+ GPU arrivals of the opening wave,
+    # which is a property of the scenario manifest rather than of any policy, so this
+    # cohort lives here instead of in the engine.
     opening_last_arrival = manifest.get("evaluation", {}).get("opening_wave_last_arrival_sec")
-    cohorts = {
-        "all": formal,
-        "cpu_only": [task for task in formal if task.gpu == 0],
-        "gpu": [task for task in formal if task.gpu > 0],
-        "large_gpu": [task for task in formal if task.gpu >= 4],
-        "hp_gpu": [task for task in formal if task.gpu > 0 and task.priority == "HP"],
-        "lp_gpu": [task for task in formal if task.gpu > 0 and task.priority == "LP"],
-        "opening_large_gpu": [task for task in formal if task.gpu >= 4 and
-                              (task.submit_time <= opening_last_arrival if opening_last_arrival is not None
-                               else task.metadata.get("arrival_source") == "benchmark_opening_wave")],
-    }
-    row = {"scene": manifest["id"], "baseline": preset, "measurement_end_sec": end,
-           "end_reason": summary["end_reason"],
-           "completed": summary["completed"], "rejected": summary["rejected"], "unfinished": summary["unfinished"],
+    opening_large = [task for task in env.tasks if task.gpu >= 4
+                     and task.pod_id not in env.initial_placement
+                     and start <= task.submit_time < end
+                     and (task.submit_time <= opening_last_arrival if opening_last_arrival is not None
+                          else task.metadata.get("arrival_source") == "benchmark_opening_wave")]
+    opening_waits = sorted(first[task.pod_id] - task.submit_time for task in opening_large
+                           if task.pod_id in first)
+    row = {"scene": manifest["id"], "baseline": preset, "hp_first_queue": int(hp_first_queue),
+           "measurement_end_sec": end, "end_reason": summary["end_reason"],
+           # --- main table ---
+           "hp_gpu_start_rate_within_300s_pct": pct(main["hp_gpu_start_rate_within_slo"]),
+           "lp_gpu_mean_jct_hours": hours(main["lp_gpu_mean_jct_sec"]),
+           "preemption_loss_gpu_hours_window": round(main["preemption_loss_gpu_hours_window"], 3),
+           # --- what the three columns above hide ---
+           # `hp_gpu_started` counts first starts over the whole HP GPU cohort, while the
+           # rate is judged on the mature subset, so both denominators have to be on the
+           # row or the two numbers invite being subtracted from each other.
+           "hp_gpu_cohort": main["hp_gpu_cohort"],
+           "hp_gpu_slo_cohort": main["hp_gpu_slo_cohort"],
+           "hp_gpu_slo_missed": main["hp_gpu_slo_missed"],
+           "hp_gpu_started": main["hp_gpu_started"],
+           "hp_gpu_response_p95_hours": hours(main["hp_gpu_response_p95_sec"]),
+           "lp_gpu_cohort": main["lp_gpu_cohort"], "lp_gpu_completed": main["lp_gpu_completed"],
+           # A cut run leaves cohort members that never arrived; without this the window
+           # end completion rate cannot be told apart from "started and did not finish".
+           "lp_gpu_not_arrived": main["lp_gpu_not_arrived"],
+           "observation_horizon_sec": main["observation_horizon_sec"],
+           "lp_gpu_completion_rate_pct": pct(main["lp_gpu_completion_rate_at_cutoff"]),
+           "gpu_response_p95_hours": hours(main["gpu_response_p95_sec"]),
+           "cpu_only_response_p95_hours": hours(main["cpu_only_response_p95_sec"]),
+           "evictions": main["evictions"], "lossy_evictions": main["lossy_evictions"],
+           "evicted_task_count": main["evicted_task_count"],
+           "repeatedly_evicted_task_count": main["repeatedly_evicted_task_count"],
+           "background_preemptions": main["background_evictions"],
+           "preemption_loss_gpu_hours_full": round(main["preemption_loss_gpu_sec_full"]/3600., 3),
+           "gpu_effective_pct": pct(summary["effective_gpu_ratio"]),
+           "cpu_reserved_pct": pct(summary["reserved_cpu_ratio"]),
            "peak_queue": summary["peak_queue_length"],
-           "gpu_effective_pct": round(100 * summary["effective_gpu_ratio"], 3),
-           "cpu_reserved_pct": round(100 * summary["reserved_cpu_ratio"], 3),
-           "preemptions": summary["preemptions"],
-           "background_preemptions": sum(env.records[pid]["preemption_count"] for pid in background),
-           "wasted_gpu_seconds": round(summary["wasted_gpu_sec"], 3),
+           "completed": summary["completed"], "rejected": summary["rejected"],
+           "unfinished": summary["unfinished"],
+           # The defragmentation result is read on this cohort, and its P95 only ever
+           # describes the pods that started, so the ones that never did stay on the row.
+           "opening_large_gpu_n": len(opening_large),
+           "opening_large_gpu_not_started": len(opening_large) - len(opening_waits),
+           "opening_large_gpu_p95_response_hours": (hours(percentile_nearest_rank(opening_waits, .95))
+                                                    if opening_waits else ""),
            "moves": summary["migration"]["completed_count"],
            "gpu_pause_seconds": round(summary["migration"]["gpu_pause_sec"], 3)}
-    for name, cohort in cohorts.items():
-        waits = sorted(first[task.pod_id] - task.submit_time for task in cohort if task.pod_id in first)
-        jct = [env.records[task.pod_id]["finish_time_sec"] - task.submit_time for task in cohort
-               if env.records[task.pod_id]["status"] == "completed"]
-        row[f"{name}_n"] = len(cohort)
-        row[f"{name}_p95_wait_sec"] = round(percentile_nearest_rank(waits, .95), 3) if waits else ""
-        row[f"{name}_starts_within_300_pct"] = round(100 * sum(wait <= 300 for wait in waits) / len(cohort), 3) if cohort else ""
-        row[f"{name}_not_started"] = len(cohort) - len(waits)
-        row[f"{name}_mean_jct_sec"] = round(sum(jct) / len(jct), 3) if jct else ""
     print(f'{manifest["id"]} {preset}: {summary["end_reason"]}, '
-          f'GPU P95={row["gpu_p95_wait_sec"]}, HP P95={row["hp_gpu_p95_wait_sec"]}, '
-          f'CPU P95={row["cpu_only_p95_wait_sec"]}, 背景抢占={row["background_preemptions"]}, '
-          f'opening 4+ GPU P95={row["opening_large_gpu_p95_wait_sec"]}', flush=True)
+          f'HP 300s启动率={row["hp_gpu_start_rate_within_300s_pct"]}% '
+          f'(分母{row["hp_gpu_slo_cohort"]}), LP JCT={row["lp_gpu_mean_jct_hours"]}h '
+          f'(窗末完成{row["lp_gpu_completion_rate_pct"]}%), '
+          f'窗口抢占损失={row["preemption_loss_gpu_hours_window"]}GPU·h, '
+          f'HP首响P95={row["hp_gpu_response_p95_hours"]}h, '
+          f'CPU-only P95={row["cpu_only_response_p95_hours"]}h, '
+          f'背景驱逐={row["background_preemptions"]}, '
+          f'opening 4+ GPU P95={row["opening_large_gpu_p95_response_hours"]}h', flush=True)
     return row
 
 
@@ -89,6 +125,8 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT / "scenarios")
     parser.add_argument("--only", nargs="+")
     parser.add_argument("--opening-hours", type=float, help="optional measured prefix for opening-wave checks")
+    parser.add_argument("--spotgpu-hp-first-queue", action="store_true",
+                        help="try HP GPU tasks first in every SpotGPU comparison group (default: off)")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--out", type=Path, default=ROOT / "outputs/gpu/scenario_baselines.csv")
     args = parser.parse_args()
@@ -109,7 +147,7 @@ def main():
                 baselines.append("random_victim")
         else:
             baselines = ["first_fit", "best_fit", "worst_fit"]
-        jobs.extend((path, baseline, args.opening_hours) for baseline in baselines)
+        jobs.extend((path, baseline, args.opening_hours, args.spotgpu_hp_first_queue) for baseline in baselines)
     if not jobs:
         parser.error("No matching scenario manifests")
     args.out.parent.mkdir(parents=True, exist_ok=True)

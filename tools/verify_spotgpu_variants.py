@@ -4,7 +4,7 @@
 engine and overriding three methods. `vmagent/gpu/spotgpu.py` says the same are
 just points in a six-knob space. That claim is only worth anything if running the
 engine with the knob values gives the identical event trace, so this runs both sides
-on the same workload and diffs summary, records and events. All five canonical
+on the same workload and diffs summary, records and events. All five historical
 presets plus the two deprecated aliases (paper_cost, legacy_spotgpu) are checked,
 so the archived spellings stay proven bit-identical.
 

@@ -37,7 +37,7 @@ python -m vmagent.gpu.run --scene 02_01
 |---|---|
 | 队列规则 | `fcfs` / `backfill`（+ SpotGPU 的 `hp_first_queue` 子开关） |
 | 放置规则 | `first_fit` / `best_fit` / `worst_fit` / `random` / SpotGPU 三项字典序排序 |
-| SpotGPU 开关 | `preemption`、`victim_selection`、`victim_prefix`、`hp_first_queue`、`placement_terms`、`placement_cpu_aware` |
+| SpotGPU 抢占 | 成本感知抢占。HP GPU 优先尝试默认关闭，可单独开启。消融从同一主策略出发 |
 | 碎片整理 | `none` / `one_move` / `cheap_multi` / `first_multi` × 四个"迁移期间资源怎么算"的语义开关 |
 
 **五个放置名按"对碎片做什么"分两组，不是五个同类：**
@@ -61,7 +61,7 @@ python -m vmagent.gpu.run --scene 02_01
 `best_fit`/`worst_fit`/`first_fit`/`random` 是经典启发式，无论文出处。
 论文 §4.1 自己的两个防碎片机制（IPC、拓扑感知分配）**均未实现**（M23 / M24）。
 
-六个开关的全表、默认值与代码位置见 [`README_GPU.md`](README_GPU.md)。
+SpotGPU 的队列开关、消融命令与高级参数见 [`README_GPU.md`](README_GPU.md)。
 
 ## 核对场景与指标
 

@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, load_nodes, load_workload
 from .run import make_environment
 from .scenarios import DEFAULT_SCENE_ID, scenarios
+from .spotgpu import DEFAULTS as SPOTGPU_DEFAULTS
 
 STATIC = Path(__file__).with_name("static")
 RESULT_FILES = {"summary.json", "tasks.csv", "events.csv", "resource_history.csv", "nodes_final.csv", "run_manifest.json"}
@@ -104,6 +105,11 @@ class DashboardState:
                        [("clock", "realtime"), ("speed", 1.), ("queue_policy", "backfill"),
                         ("max_sim_time", 600.), ("cpu_background_fraction", 0.),
                         ("checkpoint_interval", 3600.), ("seed", 42), ("migration", "none")]}
+            if policy == "spotgpu":
+                hp_first = config.get("spotgpu_hp_first_queue", SPOTGPU_DEFAULTS["hp_first_queue"])
+                if not isinstance(hp_first, bool):
+                    raise ValueError("SpotGPU HP-first queue option must be true or false")
+                options["spotgpu"] = {"hp_first_queue": hp_first}
             duration = config.get("measurement_seconds", preset.get("measurement_seconds"))
             if duration is not None:
                 start = float(config.get("measurement_start_seconds", preset.get("measurement_start_seconds", 0.)))

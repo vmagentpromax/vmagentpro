@@ -13,7 +13,7 @@
 
 - [README.md](README.md)：仓库首页，30 秒跑起来 + 策略分类 + 核对命令
 - [README_CN.md](README_CN.md)：本文件，中文使用指南（目录、输入格式、调度模型、输出、限制）
-- [README_GPU.md](README_GPU.md)：GPU 引擎**参考手册**（SpotGPU 六开关全表、迁移开关、网页界面、接入自己的策略、代码位置）
+- [README_GPU.md](README_GPU.md)：GPU 引擎**参考手册**（SpotGPU 开关与消融、迁移开关、网页界面、接入自己的策略、代码位置）
 - [场景索引](scenarios/00_INDEX.md)：当前 13 场景（12 基准 + `02_02_cold` 无预热对照）、原始数据来源与重建方式
 
 ---
@@ -57,20 +57,20 @@ vmagentpro/
 │  ├─ run.py matrix.py compare.py    命令行入口 / 并行策略矩阵 / 容差对比
 │  ├─ dashboard.py static/   本机网页服务与前端
 │  ├─ scenarios.py           从 scenarios/*/*/scenario.json 读内置场景清单
-│  └─ spotgpu.py             SpotGPU 六个开关的登记表与默认值
+│  └─ spotgpu.py             SpotGPU 主策略默认值、队列开关与消融配置
 ├─ scenarios/                  00_INDEX.md 和 13 个子场景（2026-12-06 前名为 场景/）
 │  ├─ 01_defragmentation/    碎片整理 4 组（100 台 H20）
 │  ├─ 02_preemption/         抢占 4 组（19–30 台）
 │  └─ 03_intensity/          GPU/CPU 强度 4 组（20 XPU-A + 10 H20）
 │     每组 4 个文件：nodes.csv / tasks.csv / initial_placement.csv / scenario.json
 ├─ tools/                    21 个脚本：场景生成、公式校验、核对门、历史复现
-├─ tests/                    105 项测试（pytest）
+├─ tests/                    115 项测试（pytest）
 └─ experiments/              归档实验，**非冻结**，先读 experiments/README.md
    └─ preemption_20261107/   仅 harness.py + 自测（验证门承重件）
 ```
 
 > 历史复现（golden / 变体门）依赖不随仓库上传的历史归档；**新 clone 不需要任何外部依赖**
-> 即可运行全部 13 个子场景与 105 项测试。上游 VMAgent 代码保留在 git 历史中。
+> 即可运行全部 13 个子场景与 115 项测试。上游 VMAgent 代码保留在 git 历史中。
 
 ---
 
@@ -217,7 +217,7 @@ JSON 可以是任务数组，也可以是 `{"tasks": [...], "measurement_window_
 - `best_fit`：分配后**归一化剩余 GPU+CPU 之和**最小的节点。评分式
   `S_j = (free_gpu_j − g)/G_j + (free_cpu_j − c)/C_j`，取 `argmin`，平分取节点下标小者。
 - `spotgpu`：论文 §4.2.1 的三准则字典序排序（打包 → 同类共置 → 驱逐历史），默认还开启 HP 抢占 LP。
-  **它是一个六旋钮空间，默认值才是论文的 SpotGPU**，全表见 `README_GPU.md` §8.1。
+  HP GPU 优先尝试默认关闭，可在网页或命令行开启。消融实验通过主策略的配置参数运行，见 `README_GPU.md` §8.1。
 
 **对照基线（不优化碎片）**
 
