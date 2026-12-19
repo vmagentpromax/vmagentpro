@@ -35,6 +35,7 @@ import json
 import math
 import operator
 import random
+import shutil
 import threading
 import time
 from collections import OrderedDict
@@ -48,13 +49,15 @@ from .ledger import LedgerMixin
 from .metrics import MetricsMixin
 from .migration import MigrationMixin
 from .placement import PlacementMixin
+from .policies import LEGACY_POLICIES
 from .preemption import PreemptionMixin
 from .queues import QueueMixin
+from .scheduling import SchedulingMixin
 from .spotgpu import resolve
 
 
 class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, PreemptionMixin,
-                  MigrationMixin, MetricsMixin):
+                  MigrationMixin, MetricsMixin, SchedulingMixin):
     """One action selects one server. reset/step expose a four-return Gym-style API.
 
     Tasks that cannot currently fit wait for future arrivals/completions. Invalid
@@ -64,16 +67,17 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
     def __init__(self, nodes, tasks, clock="realtime", speed=1., queue_policy="backfill",
                  measurement_window=(0., 120.), max_sim_time=600., cpu_background_fraction=0., seed=42,
                  checkpoint_interval=3600., initial_placement=None,
-                 migration="none", migration_base_sec=20., migration_per_gpu_sec=8.,
+                 migration=None, migration_base_sec=20., migration_per_gpu_sec=8.,
                  migration_per_cpu_core_sec=0.1, migration_max_plan_moves=6,
                  migration_max_total_moves=80, reserve_destination=True,
                  release_source_when="end", pause_service=True, block_admission_during_plan=True,
                  spotgpu=None, *, migration_plan_time_weight=0., migration_two_step_chain=False,
                  migration_gpu_pause_budget=None, migration_slot_weight=0.,
-                 migration_protected_request=(8., 184.), migration_protected_gpu_type=None):
+                 migration_protected_request=(8., 184.), migration_protected_gpu_type=None,
+                 proactive_period_sec=None, proactive_fragmentation_threshold=None):
         if clock not in ("realtime", "fast") or queue_policy not in ("backfill", "fcfs"):
             raise ValueError("Unknown clock or queue policy")
-        if migration not in ("none", "one_move", "cheap_multi", "first_multi"):
+        if migration not in (None, "none", "one_move", "cheap_multi", "first_multi"):
             raise ValueError("Unknown migration mode")
         if release_source_when not in ("end", "start"):
             raise ValueError("release_source_when must be 'end' or 'start'")
@@ -104,6 +108,16 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         self.migration_protected_gpu = number(protected_gpu, "migration_protected_gpu", positive=True)
         self.migration_protected_cpu = number(protected_cpu, "migration_protected_cpu")
         self.migration_protected_gpu_type = migration_protected_gpu_type
+        self.proactive_period_sec = (None if proactive_period_sec is None
+                                     else number(proactive_period_sec, "proactive_period_sec", True))
+        if self.proactive_period_sec is not None and self.proactive_period_sec <= EPS:
+            raise ValueError("proactive_period_sec must exceed the simulation clock tolerance")
+        self.proactive_fragmentation_threshold = (
+            None if proactive_fragmentation_threshold is None
+            else number(proactive_fragmentation_threshold, "proactive_fragmentation_threshold", True))
+        if self.proactive_fragmentation_threshold is not None and self.proactive_fragmentation_threshold > 1:
+            raise ValueError("proactive_fragmentation_threshold must be in (0, 1]")
+        self._default_proactive_period = self.proactive_period_sec
         if migration_base_sec < 0 or migration_per_gpu_sec < 0 or migration_per_cpu_core_sec < 0:
             raise ValueError("migration pause parameters must be nonnegative")
         if int(migration_max_plan_moves) < 1 or int(migration_max_total_moves) < 1:
@@ -111,6 +125,8 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                              "silently disables defragmentation, which is what "
                              "migration=\"none\" is for")
         self.nodes, self.tasks = list(nodes), list(tasks)
+        self.server_ids = tuple(n.server_id for n in self.nodes)
+        self.server_index = {sid: j for j, sid in enumerate(self.server_ids)}
         # pod_id -> server_id for tasks already running at t=0. Other tasks are
         # placed by the selected scheduling policy after arrival.
         self.initial_placement = dict(initial_placement or {})
@@ -153,7 +169,8 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         self.hp_first_queue = self.spotgpu["hp_first_queue"]
         self.placement_terms = self.spotgpu["placement_terms"]
         self.placement_cpu_aware = self.spotgpu["placement_cpu_aware"]
-        self.migration_mode = migration
+        self._configured_migration = migration
+        self.migration_mode = migration or "none"
         self.migration_two_step_chain = bool(migration_two_step_chain)
         self.migration_base_sec = number(migration_base_sec, "migration_base_sec")
         self.migration_per_gpu_sec = number(migration_per_gpu_sec, "migration_per_gpu_sec")
@@ -171,15 +188,24 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         self.lock = threading.RLock()
         self.stop_requested = threading.Event()
         self.initialized = False
+        self._strategy = None
+        self._decision_log = None
+        self._fixed_offered_load = None
 
-    def reset(self):
+    def reset(self, *, unified=False):
         with self.lock:
+            if not unified:
+                self._close_decision_log()
+                self._strategy = None
+                self.migration_mode = self._configured_migration or "none"
+            self._reset_decisions()
             if self.initialized:
                 self.stop_requested.clear()
             self.current_time, self.done, self.end_reason = 0., False, None
             self.free_gpu = [n.gpu_capacity for n in self.nodes]
             self.free_cpu = [n.cpu_capacity*(1-self.background) for n in self.nodes]
-            self.waiting, self.running, self.events, self.history = OrderedDict(), {}, [], []
+            self.waiting, self.running, self.events = OrderedDict(), {}, []
+            self.running_by_node = [set() for _ in self.nodes] if unified else None
             self.records = {t.pod_id: {"pod_id": t.pod_id, "gpu_request": t.gpu, "cpu_request_cores": t.cpu,
                             "gpu_spec_public": ",".join(t.allowed_gpu_types), "submit_time_sec": t.submit_time,
                             "service_sec": t.service_time, "priority_class": t.priority,
@@ -210,6 +236,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self.model_nodes = {}
             for j, node in enumerate(self.nodes):
                 self.model_nodes.setdefault(node.gpu_type, []).append(j)
+            self._reset_ledger_totals()
             self.model_gpu_area = {m: 0. for m in self.model_nodes}
             self.model_cpu_area = {m: 0. for m in self.model_nodes}
             # Observational topology / fragmentation accounting. Neither feeds _fits,
@@ -226,9 +253,11 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self._gpu_wait_groups = []
             self._gpu_wait_group_index = {}
             self._gpu_wait_group_cursors = []
+            self._active_gpu_groups = set()
             self._hp_gpu_wait_groups = []
             self._hp_gpu_wait_group_index = {}
             self._hp_gpu_wait_group_cursors = []
+            self._active_hp_groups = set()
             self.waiting_set = set()
             self._queue_seq = {}
             self._queue_seq_counter = 0
@@ -242,7 +271,9 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self._last_preempt_generation = -1
             self.running_start = {}
             self.completion_counter = {}
-            self.preserved_progress = {t.pod_id: 0.0 for t in self.tasks}
+            self.preserved_progress = {}
+            self._segment_pauses = {}
+            self._eviction_work = []
             self.finish_at = {}
             self.migration_operation = None
             self.migration_current = None
@@ -266,8 +297,13 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self.wall_start = time.monotonic()
             self.wall_end = None
             self.initialized = True
-        self._advance_until_ready()
-        return self.observation()
+        if not unified:
+            self._advance_until_ready()
+            return self.observation()
+
+    @property
+    def history(self):
+        return self.events
 
     def _bootstrap_initial(self):
         """Load a prescribed t=0 layout, without consulting any policy.
@@ -281,7 +317,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         """
         if not self.initial_placement:
             return
-        index_of = {node.server_id: j for j, node in enumerate(self.nodes)}
+        index_of = self.server_index
         unknown = sorted(set(self.initial_placement) - set(self.by_id))
         if unknown:
             raise ValueError("Initial placement references unknown pod_id: " + ", ".join(unknown[:3]))
@@ -308,6 +344,8 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                 self.node_spot_pids[j].add(pid)
                 self._preempt_generation += 1
             self.running[pid] = j
+            if self.running_by_node is not None:
+                self.running_by_node[j].add(pid)
             self.running_start[pid] = 0.
             record = self.records[pid]
             record.update(status="running", start_time_sec=0., wait_sec=0., server_id=sid)
@@ -337,6 +375,8 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                 if self.completion_counter.get(pid) != ev_counter:
                     continue  # stale event from before a preemption
                 index = self.running.pop(pid)
+                if self.running_by_node is not None:
+                    self.running_by_node[index].discard(pid)
                 # Take the start of this run segment from `running_start`, which is what
                 # `_evict` also uses. Reading `record["start_time_sec"]` instead looked
                 # equivalent and was not: a task whose final placement was at t=0 has
@@ -346,6 +386,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                 # the beginning of the episode - which is the entire warm-up cohort of
                 # scenario F and every pod of an `--initial-placement` layout.
                 started = self.running_start.pop(pid, self.current_time)
+                self._segment_pauses.pop(pid, None)
                 self.release(pid, index)
                 if self.task_priority.get(pid) == "HP":
                     self.node_hp_running[index] -= 1
@@ -359,7 +400,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             elif kind == "migration_complete":
                 if not self._complete_migration(pid, ev_counter):
                     continue  # stale: the pod was re-planned before this move landed
-            elif not any(self._fits(task, j, empty=True) for j in range(len(self.nodes))):
+            elif not self._fits_empty_pool(task):
                 record.update(status="rejected", rejection_reason=self._rejection_reason(task))
                 kind = "reject"
             else:
@@ -389,6 +430,8 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         del self.waiting[pid]
         self.waiting_set.discard(pid)
         self.running[pid] = action
+        if self.running_by_node is not None:
+            self.running_by_node[action].add(pid)
         self.running_start[pid] = self.current_time
         record = self.records[pid]
         record.update(status="running", start_time_sec=self.current_time,
@@ -400,6 +443,13 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         self._check_resources()
 
     def step(self, action):
+        score, pid = self._step_placement(action)
+        info = {"end_reason": self.end_reason}
+        if pid is not None:
+            info["scheduled_pod_id"] = pid
+        return self.observation(), score, self.done, info
+
+    def _step_placement(self, action):
         if not self.initialized or self.done:
             raise RuntimeError("Call reset before step; cannot step a finished episode")
         # Real scheduling computation consumes wall time; release due tasks first.
@@ -409,10 +459,10 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self._process_due()
             if self.current_time >= self.max_sim_time:
                 self._finish("max_sim_time")
-                return self.observation(), 0., True, {"end_reason": self.end_reason}
+                return 0., None
             if self.stop_requested.is_set():
                 self._finish("cancelled")
-                return self.observation(), 0., True, {"end_reason": self.end_reason}
+                return 0., None
             pid = self.pending_id
             task = self.by_id[pid]
             try:
@@ -427,9 +477,14 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                 raise ValueError("Action violates GPU model or resource capacity")
             self._place(pid, action)
         self._advance_until_ready()
-        return self.observation(), 1., self.done, {"scheduled_pod_id": pid, "end_reason": self.end_reason}
+        return 1., pid
 
-    def run(self, policy="first_fit"):
+    def run(self, policy="first_fit", *, record_decisions=False):
+        if policy not in LEGACY_POLICIES:
+            self.start_policy(policy, record_decisions=record_decisions)
+            return self.finish_policy()
+        if record_decisions:
+            raise ValueError("Choose a unified policy to record and replay decisions")
         # Preemption is a property of the policy being run, not of the object. It used
         # to be set only on the spotgpu branch, so an environment reused for a second
         # run kept `preempt_enabled=True` and `first_fit` silently evicted LP tasks:
@@ -441,14 +496,11 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         # easier; it went with the rest of the upstream tree. Assign
         # unconditionally, on both branches.
         self.preempt_enabled = policy == "spotgpu" and self.spotgpu["preemption"]
-        if policy == "spotgpu":
-            self.reset()
-            while not self.done:
-                self.step(self._spotgpu_choose_action())
-            return self.summary()
         self.reset()
+        step = self._step_placement if type(self).step is GpuSchedEnv.step else self.step
         while not self.done:
-            self.step(self.choose_action(policy))
+            action = self._spotgpu_choose_action() if policy == "spotgpu" else self.choose_action(policy)
+            step(action)
         return self.summary()
 
     def observation(self):
@@ -471,13 +523,16 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         with self.lock:
             records = list(self.records.values())
             truncated = len(records) > 2000
-            return {"summary": self.summary(), "nodes": [
+            return {"summary": self.summary(), "nodes": self._node_snapshot(), "tasks": records[-2000:] if truncated else records,
+                "tasks_truncated": truncated, "tasks_total": len(records),
+                "history": [dict(row) for row in self.events[-2000:]], "events": [dict(e) for e in self.events[-300:]]}
+
+    def _node_snapshot(self):
+        return [
                 {"server_id": n.server_id, "gpu_type": n.gpu_type, "gpu_capacity": n.gpu_capacity,
                  "cpu_capacity_cores": n.cpu_capacity, "free_gpu": max(0., self.free_gpu[j]),
                  "free_cpu_cores": max(0., self.free_cpu[j]), "cpu_background_cores": n.cpu_capacity*self.background}
-                for j, n in enumerate(self.nodes)], "tasks": records[-2000:] if truncated else records,
-                "tasks_truncated": truncated, "tasks_total": len(records),
-                "history": [dict(row) for row in self.history[-2000:]], "events": [dict(e) for e in self.events[-300:]]}
+                for j, n in enumerate(self.nodes)]
 
     def export(self, folder):
         folder = Path(folder)
@@ -485,13 +540,21 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         with self.lock:
             summary = self.summary()
             (folder/"summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-            for filename, rows in [("tasks.csv", list(self.records.values())), ("events.csv", self.events),
-                                   ("resource_history.csv", self.history), ("nodes_final.csv", self.snapshot()["nodes"])]:
+            grouped = self.grouped_metrics(summary)
+            (folder/"metrics.json").write_text(json.dumps(grouped, ensure_ascii=False, indent=2), encoding="utf-8")
+            for filename, rows in [("tasks.csv", self.records.values()), ("events.csv", self.events),
+                                   ("nodes_final.csv", self._node_snapshot())]:
                 if rows:
                     with (folder/filename).open("w", encoding="utf-8-sig", newline="") as output:
-                        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+                        writer = csv.DictWriter(output, fieldnames=list(next(iter(rows))))
                         writer.writeheader()
                         writer.writerows(rows)
+            shutil.copyfile(folder/"events.csv", folder/"resource_history.csv")
+            (folder/"decisions.jsonl").unlink(missing_ok=True)
+            if self._decision_log is not None:
+                self._decision_log.seek(0)
+                with (folder/"decisions.jsonl").open("w", encoding="utf-8", newline="\n") as output:
+                    shutil.copyfileobj(self._decision_log, output)
             return summary
 
 

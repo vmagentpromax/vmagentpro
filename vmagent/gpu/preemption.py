@@ -24,12 +24,40 @@ from .contract import EPS
 
 
 class PreemptionMixin:
+    def _elapsed_service(self, pid):
+        elapsed = self.current_time-self.running_start[pid]
+        for start, end in self._segment_pauses.get(pid, ()):
+            elapsed -= end-start
+        moving = self.migration_current
+        if (self._strategy is not None and self.pause_service and moving is not None
+                and moving["pod_id"] == pid):
+            elapsed -= self.current_time-moving["start_sec"]
+        return max(0., elapsed)
+
     def _spotgpu_victim_cost(self, pid):
         task = self.by_id[pid]
+        if self._strategy is not None:
+            elapsed = self._elapsed_service(pid)
+            return task.gpu*(elapsed-(elapsed//self.checkpoint_interval)*self.checkpoint_interval)
         elapsed = self.current_time - self.running_start[pid]
         checkpoints = int(elapsed // self.checkpoint_interval)
         last_ck = self.running_start[pid] + checkpoints * self.checkpoint_interval
         return task.gpu * (self.current_time - last_ck)
+
+    def _capture_eviction_work(self, pid, gpu, wasted):
+        remain, cursor = wasted, self.current_time
+        intervals = []
+        for start, end in reversed(self._segment_pauses.pop(pid, ())):
+            span = min(remain, max(0., cursor-end))
+            if span > 0.:
+                intervals.append((cursor-span, cursor))
+            remain -= span
+            cursor = start
+            if remain <= 0.:
+                break
+        if remain > 0.:
+            intervals.append((cursor-remain, cursor))
+        self._eviction_work.append((pid, gpu, intervals, self.current_time))
 
     def _prefix_enough(self, task, gpu_available, cpu_available):
         """Whether an evacuated prefix is *done evacuating*.
@@ -115,9 +143,12 @@ class PreemptionMixin:
             task = self.by_id[pid]
             here = self.running.get(pid, node)
             elapsed = self.current_time - self.running_start[pid]
-            checkpoints = int(elapsed // self.checkpoint_interval)
+            service = elapsed if self._strategy is None else self._elapsed_service(pid)
+            checkpoints = int(service // self.checkpoint_interval)
             preserved_now = checkpoints * self.checkpoint_interval
-            wasted = elapsed - preserved_now
+            wasted = service - preserved_now
+            if self._strategy is not None:
+                self._capture_eviction_work(pid, task.gpu, wasted)
             self.preserved_progress[pid] = self.preserved_progress.get(pid, 0.0) + preserved_now
             record = self.records[pid]
             record["preemption_count"] += 1
@@ -134,6 +165,8 @@ class PreemptionMixin:
             record["wasted_sec"] += wasted
             record["running_total_sec"] += elapsed
             self.running.pop(pid, None)
+            if self.running_by_node is not None:
+                self.running_by_node[here].discard(pid)
             self.running_start.pop(pid, None)
             # Invalidate the pending completion event; a new one is pushed on
             # the next placement.

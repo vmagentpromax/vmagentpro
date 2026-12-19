@@ -57,6 +57,38 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b".layout", self.request("/style.css"))
         self.assertTrue(self.get_json("/api/config")["defaults_available"])
 
+    def test_recorded_unified_run_can_fork_through_http(self):
+        nodes = self.get_json("/api/upload", {
+            "kind": "nodes", "filename": "mini-nodes.csv",
+            "content": "server_id,cluster_id,gpu_spec_public,gpu_count,cpu_capacity_cores\n"
+                       "n,c,H20,4,8\n"})
+        tasks = self.get_json("/api/upload", {
+            "kind": "tasks", "filename": "mini-tasks.csv",
+            "content": "pod_id,gpu_spec_public,gpu_request,cpu_request_cores,submit_time_sec,"
+                       "service_sec,priority_class\nlow,H20,4,4,0,30,LP\nhigh,H20,4,4,10,10,HP\n"})
+        run = self.get_json("/api/run", {"nodes_upload_id": nodes["upload_id"],
+                                        "tasks_upload_id": tasks["upload_id"],
+                                        "policy": "unified_cost_aware", "record_decisions": True})
+        source = self.wait_finished()
+        self.assertEqual(source["status"], "completed")
+        self.assertEqual(source["metrics"]["scheduling_cost"]["preemptions"], 1)
+        self.assertTrue(source["replay_available"])
+        checkpoint = self.get_json(f"/api/replay?run_id={run['run_id']}&time_sec=10")
+        decision = checkpoint["decision"]
+        alternate = next(j for j, action in enumerate(decision["candidates"]) if action["kind"] == "wait")
+        branch = self.get_json("/api/fork", {"run_id": run["run_id"], "decision_id": decision["decision_id"],
+                                           "candidate_index": alternate})
+        deadline = time.monotonic()+10
+        while time.monotonic() < deadline:
+            result = self.get_json(f"/api/branch?run_id={branch['run_id']}")
+            if result["status"] not in ("starting", "running"):
+                self.assertEqual(result["status"], "completed", result.get("error"))
+                self.assertEqual(result["metrics"]["scheduling_cost"]["preemptions"], 0)
+                self.assertEqual(result["summary"]["completed"], 2)
+                return
+            time.sleep(.05)
+        self.fail("Branch did not finish")
+
     def test_builtin_dataset_needs_no_upload(self):
         catalog = {item["id"]: item for item in self.get_json("/api/config")["builtin_datasets"]}
         demo = catalog["02_01"]

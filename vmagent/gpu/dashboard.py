@@ -7,15 +7,18 @@ import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, load_nodes, load_workload
+from .policies import BUILTIN_POLICIES, LEGACY_POLICIES
+from .replay import checkpoint_data, fork, input_fingerprints
 from .run import make_environment
 from .scenarios import DEFAULT_SCENE_ID, scenarios
 from .spotgpu import DEFAULTS as SPOTGPU_DEFAULTS
 
 STATIC = Path(__file__).with_name("static")
-RESULT_FILES = {"summary.json", "tasks.csv", "events.csv", "resource_history.csv", "nodes_final.csv", "run_manifest.json"}
+RESULT_FILES = {"summary.json", "metrics.json", "tasks.csv", "events.csv", "resource_history.csv",
+                "nodes_final.csv", "run_manifest.json"}
 
 BUILTIN_DATASETS = scenarios()
 
@@ -99,12 +102,23 @@ class DashboardState:
             scene = BUILTIN_DATASETS.get(scene_id, {})
             preset = scene.get("run", {})
             policy = config.get("policy", preset.get("policy", "first_fit"))
-            if policy not in ("first_fit", "best_fit", "worst_fit", "random", "spotgpu"):
+            if not isinstance(policy, str) or policy not in (*LEGACY_POLICIES, *BUILTIN_POLICIES):
                 raise ValueError("Unknown scheduling policy")
+            record = config.get("record_decisions", False)
+            if not isinstance(record, bool) or (record and policy in LEGACY_POLICIES):
+                raise ValueError("record_decisions requires a unified policy and a boolean flag")
             options = {key: config.get(key, preset.get(key, default)) for key, default in
                        [("clock", "realtime"), ("speed", 1.), ("queue_policy", "backfill"),
                         ("max_sim_time", 600.), ("cpu_background_fraction", 0.),
                         ("checkpoint_interval", 3600.), ("seed", 42), ("migration", "none")]}
+            if policy in BUILTIN_POLICIES:
+                options["migration"] = config.get("migration")
+                options["proactive_period_sec"] = config.get("proactive_period_sec")
+                options["proactive_fragmentation_threshold"] = config.get("proactive_fragmentation_threshold")
+            if record:
+                if config.get("clock", "fast") != "fast":
+                    raise ValueError("Decision replay requires fast clock")
+                options["clock"] = "fast"
             if policy == "spotgpu":
                 hp_first = config.get("spotgpu_hp_first_queue", SPOTGPU_DEFAULTS["hp_first_queue"])
                 if not isinstance(hp_first, bool):
@@ -121,13 +135,15 @@ class DashboardState:
             manifest = {"scene_id": scene_id, "initial_placement": str(placement) if placement else None,
                         "nodes": str(paths["nodes"].resolve()), "tasks": str(paths["tasks"].resolve()),
                         "policy": policy, "options": options, "workload_metadata": metadata}
+            if record:
+                manifest["replay_inputs"] = input_fingerprints(manifest)
             run = {"status": "starting", "env": env, "output": folder, "error": None, "manifest": manifest}
             self.runs[run_id], self.current_id = run, run_id
 
             def worker():
                 try:
                     run["status"] = "running"
-                    env.run(policy)
+                    env.run(policy, record_decisions=record)
                     env.export(folder)
                     (folder/"run_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
                     run["status"] = "cancelled" if env.end_reason == "cancelled" else "completed"
@@ -135,6 +151,8 @@ class DashboardState:
                     run["error"] = str(exc)
                     run["status"] = "failed"
                     traceback.print_exc()
+                finally:
+                    env._close_decision_log()
             threading.Thread(target=worker, daemon=True).start()
             return {"run_id": run_id}
 
@@ -147,7 +165,54 @@ class DashboardState:
                       "output_folder": str(run["output"].resolve())}
             if run["env"].initialized:
                 result.update(run["env"].snapshot())
+            if run["status"] == "completed" and (run["output"]/"metrics.json").is_file():
+                result["metrics"] = json.loads((run["output"]/"metrics.json").read_text(encoding="utf-8"))
+                result["replay_available"] = (run["output"]/"decisions.jsonl").is_file()
             return result
+
+    def replay_folder(self, run_id):
+        with self.lock:
+            run = self.runs.get(run_id)
+            if (run is None or run["status"] != "completed"
+                    or not (run["output"]/"decisions.jsonl").is_file()):
+                raise ValueError("Unknown, incomplete, or unrecorded run")
+            return run["output"]
+
+    def create_branch(self, config):
+        source = config.get("run_id")
+        base = self.replay_folder(source)
+        decision, candidate = config.get("decision_id"), config.get("candidate_index")
+        if type(decision) is not int or decision < 0 or type(candidate) is not int or candidate < 0:
+            raise ValueError("decision_id and candidate_index must be nonnegative integers")
+        branch_id = uuid.uuid4().hex
+        folder = self.output_root/"runs"/branch_id
+        row = {"status": "starting", "output": folder, "source_run_id": source, "error": None}
+        with self.lock:
+            self.runs[branch_id] = row
+
+        def worker():
+            row["status"] = "running"
+            try:
+                fork(base, decision, candidate, folder)
+                row["status"] = "completed"
+            except (ValueError, RuntimeError, OSError) as exc:
+                row["error"] = str(exc)
+                row["status"] = "failed"
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"run_id": branch_id, "source_run_id": source}
+
+    def branch_status(self, run_id):
+        with self.lock:
+            run = self.runs.get(run_id)
+            if run is None or "source_run_id" not in run:
+                raise ValueError("Unknown branch")
+            result = {key: run[key] for key in ("status", "error", "source_run_id")}
+            ready, folder = run["status"] == "completed", run["output"]
+        if ready:
+            for filename in ("summary", "metrics"):
+                result[filename] = json.loads((folder/(filename+".json")).read_text(encoding="utf-8"))
+        return result
 
 
 def handler_class(state):
@@ -175,13 +240,27 @@ def handler_class(state):
             self.send_bytes(json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
 
         def do_GET(self):
-            path = urlparse(self.path).path
+            url = urlparse(self.path)
+            path = url.path
             if path == "/api/config":
                 self.send_json({"default_nodes": str(DEFAULT_NODES), "default_tasks": str(DEFAULT_TASKS),
                                 "defaults_available": DEFAULT_NODES.is_file() and DEFAULT_TASKS.is_file(),
-                                "default_scene_id": DEFAULT_SCENE_ID, "builtin_datasets": dataset_catalog()})
+                                "default_scene_id": DEFAULT_SCENE_ID, "builtin_datasets": dataset_catalog(),
+                                "legacy_policies": LEGACY_POLICIES, "unified_policies": tuple(BUILTIN_POLICIES)})
             elif path == "/api/state":
                 self.send_json(state.snapshot())
+            elif path in ("/api/replay", "/api/branch"):
+                query = {key: values[0] for key, values in parse_qs(url.query).items()}
+                try:
+                    run_id = query["run_id"]
+                    if path == "/api/branch":
+                        return self.send_json(state.branch_status(run_id))
+                    decision = int(query["decision_id"]) if "decision_id" in query else None
+                    at = float(query["time_sec"]) if "time_sec" in query else None
+                    self.send_json(checkpoint_data(state.replay_folder(run_id),
+                                                   decision_id=decision, time_sec=at))
+                except (ValueError, KeyError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, 400)
             elif path.startswith("/api/download/"):
                 parts = path.split("/")
                 if len(parts) != 5 or parts[3] not in state.runs or parts[4] not in RESULT_FILES:
@@ -217,6 +296,8 @@ def handler_class(state):
                     self.send_json(state.builtin(config.get("dataset")))
                 elif path == "/api/run":
                     self.send_json(state.launch(config))
+                elif path == "/api/fork":
+                    self.send_json(state.create_branch(config), 202)
                 elif path == "/api/stop":
                     with state.lock:
                         if state.current_id:

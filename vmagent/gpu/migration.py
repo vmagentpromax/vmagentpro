@@ -41,8 +41,9 @@ class MigrationMixin:
         """Freeze admissions when the plan or an unreserved chain requires it."""
         return (self.migration_mode != "none" and self.migration_operation is not None
                 and (self.block_admission_during_plan
-                     or (self.migration_operation.get("two_step_chain", False)
-                         and not self.reserve_destination)))
+                     or (not self.reserve_destination
+                         and (self._strategy is not None
+                              or self.migration_operation.get("two_step_chain", False)))))
 
     def try_defragment(self):
         if self.migration_mode == "none":
@@ -82,75 +83,140 @@ class MigrationMixin:
         return (int(self._protected_slot(node, gpu, cpu))
                 - int(self._protected_slot(node, self.free_gpu[node], self.free_cpu[node])))
 
-    def _evacuation_plans(self, req, limit, first_only):
+    def _migration_residents(self):
+        if self.running_by_node is not None:
+            byhost = {}
+            for j, pids in enumerate(self.running_by_node):
+                if not pids:
+                    continue
+                residents = []
+                for pid in pids:
+                    if not self._migratable(pid):
+                        continue
+                    if (not self.pause_service
+                            and self.finish_at[pid] <= self.current_time+self._move_pause(self.by_id[pid])+EPS):
+                        continue
+                    residents.append(pid)
+                    if len(residents) > 12:
+                        # This host is outside the direct subset search.
+                        break
+                if residents:
+                    byhost[j] = residents
+            return byhost
+        byhost = defaultdict(list)
+        for pid, j in self.running.items():
+            if not self._migratable(pid):
+                continue
+            byhost[j].append(pid)
+        return byhost
+
+    def _evacuation_plans(self, req, limit, first_only, *, targets=None,
+                          destinations=None, best_per_target=False, residents=None):
         """Port of her plans(): online, computed from current resources only.
 
         Uses no future arrivals and no frozen witness, and failure to find a plan is
         not proof that none exists - the subset search is bounded twice over.
         """
-        byhost = defaultdict(list)
-        for pid, j in self.running.items():
-            if self._migratable(pid):
-                byhost[j].append(pid)
-        server_of = [node.server_id for node in self.nodes]
+        byhost = self._migration_residents() if residents is None else residents
+        server_of = self.server_ids
         protect_slots = self.migration_mode == "cheap_multi" and self.migration_slot_weight > 0
         candidates = []
-        for target, node in enumerate(self.nodes):
-            if req.gpu > 0 and node.gpu_type not in req.allowed_gpu_types:
+        receivers = {}
+
+        def eligible_receivers(pid):
+            task = self.by_id[pid]
+            demand = task.gpu, task.cpu, task.allowed_gpu_types
+            if demand not in receivers:
+                pool = self._eligible_indices(task) if destinations is None else destinations
+                receivers[demand] = tuple(sorted(
+                    (j for j in pool if self._fits(task, j)),
+                    key=lambda j: (self.free_gpu[j]-task.gpu, self.free_cpu[j]-task.cpu, server_of[j])))
+            return receivers[demand]
+
+        for target in range(len(self.nodes)) if targets is None else targets:
+            if not self._fits(req, target, empty=True):
                 continue
             free_g, free_c = self.free_gpu[target], self.free_cpu[target]
             resident = sorted(byhost.get(target, ()),
                               key=lambda pid: (-self.by_id[pid].gpu, pid))
             if len(resident) > 12:
                 continue
+            resident = [pid for pid in resident if any(j != target for j in eligible_receivers(pid))]
+            if (free_g+sum(self.by_id[p].gpu for p in resident)+EPS < req.gpu
+                    or free_c+sum(self.by_id[p].cpu for p in resident)+EPS < req.cpu):
+                continue
+            pauses = {pid: self._move_pause(self.by_id[pid]) for pid in resident}
+            best = None
             for size in range(1, min(limit, len(resident))+1):
                 for subset in itertools.combinations(resident, size):
                     if free_g+sum(self.by_id[pid].gpu for pid in subset)+EPS < req.gpu:
                         continue
                     if free_c+sum(self.by_id[pid].cpu for pid in subset)+EPS < req.cpu:
                         continue
-                    spare_g, spare_c = list(self.free_gpu), list(self.free_cpu)
-                    moves, feasible = [], True
-                    changed_destinations = set() if protect_slots else None
+                    gpu_pause = sum(pauses[pid]*self.by_id[pid].gpu for pid in subset)
+                    if not self._within_migration_budget(gpu_pause):
+                        continue
+                    duration = sum(pauses[pid] for pid in subset) if best_per_target else 0.
+                    if (best is not None and not protect_slots
+                            and (self._migration_plan_score(gpu_pause, duration), gpu_pause, size) > best[0][:3]):
+                        continue
+                    residual = {}
+                    moves = []
                     for pid in subset:
                         task = self.by_id[pid]
-                        options = [j for j in range(len(self.nodes)) if j != target
-                                   and (task.gpu == 0 or self.nodes[j].gpu_type in task.allowed_gpu_types)
-                                   and spare_g[j]+EPS >= task.gpu and spare_c[j]+EPS >= task.cpu]
-                        if not options:
-                            feasible = False
+                        def remaining(j):
+                            return residual.get(j, (self.free_gpu[j], self.free_cpu[j]))
+
+                        # Unchanged receivers retain the initial order. Only
+                        # the few receivers used earlier in this trial need
+                        # their new residual space to be scored again.
+                        first_unchanged = next((j for j in eligible_receivers(pid)
+                                                if j != target and j not in residual), None)
+                        options = [j for j, (g, c) in residual.items()
+                                   if (g+EPS >= task.gpu and c+EPS >= task.cpu
+                                       and (task.gpu == 0 or self.nodes[j].gpu_type in task.allowed_gpu_types))]
+                        if first_unchanged is not None:
+                            options.append(first_unchanged)
+                        j = min(options, key=lambda k: (remaining(k)[0]-task.gpu,
+                                                       remaining(k)[1]-task.cpu,
+                                                       server_of[k]), default=None)
+                        if j is None:
                             break
-                        j = min(options, key=lambda k: (spare_g[k]-task.gpu, spare_c[k]-task.cpu,
-                                                        server_of[k]))
-                        spare_g[j] -= task.gpu
-                        spare_c[j] -= task.cpu
-                        spare_g[target] += task.gpu
-                        spare_c[target] += task.cpu
-                        if changed_destinations is not None:
-                            changed_destinations.add(j)
+                        g, c = remaining(j)
+                        residual[j] = (g-task.gpu, c-task.cpu)
                         moves.append({"pod_id": pid, "source": server_of[target],
                                       "destination": server_of[j],
-                                      "pause_sec": self._move_pause(task), "gpu": task.gpu})
-                    if not feasible:
-                        continue
-                    gpu_pause = sum(move["pause_sec"]*move["gpu"] for move in moves)
-                    if not self._within_migration_budget(gpu_pause):
+                                      "pause_sec": pauses[pid], "gpu": task.gpu})
+                    if len(moves) != size:
                         continue
                     plan = {"target": target, "target_id": server_of[target],
                             "moves": moves, "gpu_pause_sec": gpu_pause}
-                    if changed_destinations is not None:
+                    if protect_slots:
                         # Account for admitting the blocked request on the node we just freed.
-                        slot_delta = self._protected_slot_delta(
-                            target, spare_g[target]-req.gpu, spare_c[target]-req.cpu)
+                        target_g, target_c = free_g, free_c
+                        for pid in subset:
+                            target_g += self.by_id[pid].gpu
+                            target_c += self.by_id[pid].cpu
+                        slot_delta = self._protected_slot_delta(target, target_g-req.gpu,
+                                                                target_c-req.cpu)
                         plan["protected_slot_delta"] = slot_delta + sum(
-                            self._protected_slot_delta(j, spare_g[j], spare_c[j])
-                            for j in changed_destinations)
-                    candidates.append(plan)
+                            self._protected_slot_delta(j, *residual[j]) for j in sorted(residual))
                     if first_only:
                         # Her first_multi returns the first plan the enumeration
                         # reaches, not the cheapest: same search, no ordering. That
                         # is a different policy, not a faster version of the same one.
-                        return candidates
+                        return [plan]
+                    if best_per_target:
+                        order = (self._migration_plan_score(gpu_pause, duration,
+                                                            plan.get("protected_slot_delta", 0)), gpu_pause, size)
+                        if best is None or order <= best[0][:3]:
+                            key = (*order, str(moves))
+                            if best is None or key < best[0]:
+                                best = key, plan
+                    else:
+                        candidates.append(plan)
+            if best is not None:
+                candidates.append(best[1])
         return sorted(candidates, key=lambda c: (c["gpu_pause_sec"], len(c["moves"]),
                                                  c["target_id"], str(c["moves"])))
 
@@ -281,8 +347,13 @@ class MigrationMixin:
         """Start the cheapest evacuation plan for the earliest fragmented request."""
         if self.migration_moves_done >= self.migration_max_total_moves:
             return False
-        for pid in list(self.waiting):
+        checked = set()
+        for pid in self.waiting:
             task = self.by_id[pid]
+            demand = task.gpu, task.cpu, task.allowed_gpu_types
+            if demand in checked:
+                continue
+            checked.add(demand)
             if self._classify_block(task) != "fragmentation":
                 continue
             # one_move caps a plan at a single evacuation; first_multi stops the
@@ -305,12 +376,11 @@ class MigrationMixin:
                 continue
             task = self.by_id[pid]
             source = self.running[pid]
-            destination = [j for j, node in enumerate(self.nodes)
-                           if node.server_id == move["destination"]][0]
+            destination = self.server_index[move["destination"]]
             pause = self._move_pause(task)
             if not self._within_migration_budget(pause*task.gpu):
                 break
-            if self.migration_operation.get("two_step_chain"):
+            if self.migration_operation.get("two_step_chain") or self._strategy is not None:
                 # An intervening admission may occupy the intermediate node.
                 if (self.nodes[source].server_id != move["source"]
                         or not self._fits(task, destination)
@@ -320,10 +390,7 @@ class MigrationMixin:
             if self.reserve_destination:
                 # Double-book: the destination is held while the source is still
                 # occupied, so no other task can be admitted into either slot.
-                self.free_gpu[destination] -= task.gpu
-                self.free_cpu[destination] -= task.cpu
-                self.node_gpu_used[destination] += task.gpu
-                self.node_cpu_used[destination] += task.cpu
+                self._reserve(pid, destination)
                 self.migration_reserved = (pid, destination)
             if self.release_source_when == "start":
                 # Break before make: the source is given up at the start of the move,
@@ -339,7 +406,8 @@ class MigrationMixin:
                 # while `running` named the destination.
                 self._transfer_node_membership(pid, source, destination)
             self.migration_current = {"pod_id": pid, "source": source,
-                                      "destination": destination, "pause_sec": pause}
+                                      "destination": destination, "pause_sec": pause,
+                                      "start_sec": self.current_time}
             self.migration_moves_done += 1
             self.migration_gpu_units_moved += task.gpu
             self.migration_gpu_pause_sec += pause*task.gpu
@@ -379,6 +447,9 @@ class MigrationMixin:
         """
         if source == destination:
             return
+        if self.running_by_node is not None:
+            self.running_by_node[source].discard(pid)
+            self.running_by_node[destination].add(pid)
         priority = self.task_priority.get(pid)
         if priority == "HP":
             self.node_hp_running[source] -= 1
@@ -415,6 +486,7 @@ class MigrationMixin:
             # Her engine writes this as `used[dest] -= request` immediately followed
             # by `add(pod, dest)`, which nets to the same thing.
             self.migration_reserved = None
+            self.node_running_count[destination] += 1
         else:
             self.allocate(pid, destination)
         if self.release_source_when == "end":
@@ -428,6 +500,8 @@ class MigrationMixin:
             # onto the destination and take one off a node the pod left long ago.
             self._transfer_node_membership(pid, source, destination)
         self.records[pid]["server_id"] = self.nodes[destination].server_id
+        if self._strategy is not None and self.pause_service and move["pause_sec"] > 0:
+            self._segment_pauses.setdefault(pid, []).append((move["start_sec"], self.current_time))
         self.migration_completed_moves += 1
         self.migration_current = None
         # No _record here: this event came out of the heap, and _process_due records
@@ -436,6 +510,7 @@ class MigrationMixin:
         self._check_resources()
         if self.migration_operation is not None:
             self._begin_next_move()
+        return True
 
     def _migration_metrics(self):
         """Numbers defined on her engine, kept name-for-name so results line up."""

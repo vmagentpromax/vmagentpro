@@ -329,7 +329,7 @@ class MetricsMixin:
         if target < self.current_time-EPS:
             raise RuntimeError("Clock moved backwards")
         overlap = max(0., min(target, self.measure_end)-max(self.current_time, self.measure_start))
-        reserved = self.total_gpu-sum(self.free_gpu)
+        reserved = self.reserved_gpu
         # Effective allocation discounts a pod that is mid-migration: her benchmark
         # defines A_GPU as "computing allocated GPU", and a pod whose service is
         # paused produces nothing. Discount it by however many times the ledger is
@@ -359,24 +359,15 @@ class MetricsMixin:
         span = max(0., target-self.current_time)
         self.gpu_area_full += reserved*span
         self.effective_gpu_area_full += max(0., reserved-paused)*span
-        self.cpu_area += (self.total_cpu*(1-self.background)-sum(self.free_cpu))*overlap
-        for model, idxs in self.model_nodes.items():
-            self.model_gpu_area[model] += sum(self.nodes[j].gpu_capacity-self.free_gpu[j] for j in idxs)*overlap
-            self.model_cpu_area[model] += sum(self.nodes[j].cpu_capacity*(1-self.background)-self.free_cpu[j] for j in idxs)*overlap
+        self.cpu_area += self.reserved_cpu*overlap
+        for model in self.model_nodes:
+            self.model_gpu_area[model] += self.model_reserved_gpu[model]*overlap
+            self.model_cpu_area[model] += self.model_reserved_cpu[model]*overlap
         self.queue_area += len(self.waiting)*overlap
-        partial = 0
-        stranded = 0.
-        protected_slots = 0
-        for j, node in enumerate(self.nodes):
-            used = node.gpu_capacity-self.free_gpu[j]
-            if EPS < used < node.gpu_capacity-EPS:
-                partial += 1
-                stranded += node.gpu_capacity-used
-            if overlap > 0 and self._protected_slot(j, self.free_gpu[j], self.free_cpu[j]):
-                protected_slots += 1
-        self.partial_node_time += partial*overlap
-        self.stranded_gpu_time += stranded*overlap
-        self._integrate_defragmentation_evaluation(target, overlap, migrating_id, in_flight_gpu, protected_slots)
+        self.partial_node_time += self.partial_nodes*overlap
+        self.stranded_gpu_time += self.stranded_gpus*overlap
+        self._integrate_defragmentation_evaluation(target, overlap, migrating_id,
+                                                  in_flight_gpu, self.protected_slots)
         self.current_time = target
 
     def _record(self, kind, pod_id=None):
@@ -388,8 +379,8 @@ class MetricsMixin:
                 self.status_counts[current] += 1
                 self.last_recorded_status[pod_id] = current
                 self._record_defragmentation_transition(pod_id, previous, current)
-        gpu = self.total_gpu-sum(self.free_gpu)
-        foreground_cpu = self.total_cpu*(1-self.background)-sum(self.free_cpu)
+        gpu = self.reserved_gpu
+        foreground_cpu = self.reserved_cpu
         self.peak_gpu = max(self.peak_gpu, gpu)
         self.peak_cpu = max(self.peak_cpu, foreground_cpu+self.total_cpu*self.background)
         self.peak_queue = max(self.peak_queue, len(self.waiting))
@@ -399,7 +390,6 @@ class MetricsMixin:
                  "waiting": len(self.waiting), "running": len(self.running), "completed": counts["completed"],
                  "rejected": counts["rejected"]}
         self.events.append(event)
-        self.history.append(dict(event))
 
     def _counts(self):
         return dict(self.status_counts)
@@ -584,16 +574,18 @@ class MetricsMixin:
                for task in completed]
         at_cutoff = sum(1 for task in completed
                         if self.records[task.pod_id]["finish_time_sec"] <= window[1])
-        losses = list(eviction_losses(self.events,
-                                      {task.pod_id: task.gpu for task in self.tasks},
-                                      self.checkpoint_interval))
+        if self._strategy is None:
+            losses = [(pid, gpu, [(ckpt, at)], at) for pid, gpu, ckpt, at in eviction_losses(
+                self.events, {task.pod_id: task.gpu for task in self.tasks}, self.checkpoint_interval)]
+        else:
+            losses = self._eviction_work
         # The last element of each tuple is the instant the eviction happened, which is
         # what places it inside or outside the window. `summary()["preemptions"]` stays
         # the episode total, so a tail drained after the window is visible there and not
         # here; the two are named differently on purpose.
         in_window = [entry for entry in losses if window[0] <= entry[3] < window[1]]
-        window_loss = sum(gpu*interval_overlap(lost_at, lost_until, *window)
-                          for _, gpu, lost_at, lost_until in losses)
+        window_loss = sum(gpu*interval_overlap(start, end, *window)
+                          for _, gpu, spans, _ in losses for start, end in spans)
         evicted = {}
         for pid, _, _, _ in in_window:
             evicted[pid] = evicted.get(pid, 0)+1
@@ -617,11 +609,11 @@ class MetricsMixin:
                 "lp_gpu_completion_rate_at_cutoff": (at_cutoff/len(lp_gpu) if lp_gpu else None),
                 "preemption_loss_gpu_sec_window": window_loss,
                 "preemption_loss_gpu_hours_window": window_loss/3600.,
-                "preemption_loss_gpu_sec_full": sum(gpu*(lost_until-lost_at)
-                                                    for _, gpu, lost_at, lost_until in losses),
+                "preemption_loss_gpu_sec_full": sum(gpu*(end-start)
+                                                    for _, gpu, spans, _ in losses for start, end in spans),
                 "evictions": len(in_window),
-                "lossy_evictions": sum(1 for _, _, lost_at, lost_until in in_window
-                                       if lost_until-lost_at > EPS),
+                "lossy_evictions": sum(1 for _, _, spans, _ in in_window
+                                       if sum(end-start for start, end in spans) > EPS),
                 "evicted_task_count": len(evicted),
                 "repeatedly_evicted_task_count": sum(1 for count in evicted.values() if count > 1),
                 "background_evictions": sum(1 for pid, _, _, _ in in_window
@@ -633,16 +625,55 @@ class MetricsMixin:
                 "cohorts_exclude_initial_placement_pods": True,
                 "preemption_loss_includes_background_pods": True}
 
+    def _offered_load(self):
+        if self._fixed_offered_load is None:
+            gpu = cpu = 0.
+            models = dict.fromkeys(self.model_nodes, 0.)
+            for task in self.tasks:
+                span = max(0., min(self.measure_end, task.submit_time+task.service_time)
+                           -max(self.measure_start, task.submit_time))
+                gpu += task.gpu*span
+                cpu += task.cpu*span
+                if task.gpu > 0 and len(task.allowed_gpu_types) == 1:
+                    model = task.allowed_gpu_types[0]
+                    if model in models:
+                        models[model] += task.gpu*span
+            self._fixed_offered_load = gpu, cpu, models
+        return self._fixed_offered_load
+
+    def grouped_metrics(self, summary=None):
+        """Versioned, shared output for all strategies, including legacy runs."""
+        with self.lock:
+            summary = self.summary() if summary is None else summary
+            main = self.main_metrics()
+            return {
+                "schema_version": 1,
+                "measurement_window_sec": summary["measurement_window_sec"],
+                "resource_efficiency": {key: summary[key] for key in (
+                    "offered_gpu_ratio", "offered_cpu_ratio", "reserved_gpu_ratio",
+                    "reserved_cpu_ratio", "effective_gpu_ratio", "fragmentation", "per_model")},
+                "service_quality": {
+                    **{key: summary[key] for key in ("completed", "rejected", "unfinished",
+                                                     "mean_wait_sec_started", "p95_wait_sec_started",
+                                                     "completion_evaluation")},
+                    **{key: main[key] for key in ("slo_sec", "hp_gpu_start_rate_within_slo",
+                                                 "hp_gpu_slo_cohort", "lp_gpu_completion_rate_at_cutoff",
+                                                 "lp_gpu_mean_jct_sec", "hp_gpu_response_p95_sec")},
+                    "gpu_start_within_300_sec": summary["defragmentation_evaluation"]["gpu_start"],
+                },
+                "scheduling_cost": {
+                    **{key: summary[key] for key in ("preemptions", "preemptions_with_loss",
+                                                     "wasted_gpu_sec", "migration")},
+                    "preemption_loss_gpu_sec_window": main["preemption_loss_gpu_sec_window"],
+                },
+            }
+
     def summary(self):
         with self.lock:
             duration = self.measure_end-self.measure_start
             counts = self._counts()
             waits = sorted(r["wait_sec"] for r in self.records.values() if r["wait_sec"] is not None)
-            offered_gpu = offered_cpu = 0.
-            for task in self.tasks:
-                overlap = max(0., min(self.measure_end, task.submit_time+task.service_time)-max(self.measure_start, task.submit_time))
-                offered_gpu += task.gpu*overlap
-                offered_cpu += task.cpu*overlap
+            offered_gpu, offered_cpu, offered_models = self._offered_load()
             # Snapshot includes reservations during current wall time, even between events.
             extra = 0.
             if self.clock == "realtime" and not self.done:
@@ -655,15 +686,10 @@ class MetricsMixin:
             # Completed runs have zero foreground after draining; incomplete runs are partial.
             denominator_sec = duration if self.end_reason == "drained" else measurement_covered
             per_model = {}
-            for model, idxs in self.model_nodes.items():
-                cap_g = sum(self.nodes[j].gpu_capacity for j in idxs)
-                cap_c = sum(self.nodes[j].cpu_capacity for j in idxs)
-                offered = sum(t.gpu*max(0., min(self.measure_end, t.submit_time+t.service_time)
-                                        - max(self.measure_start, t.submit_time))
-                              for t in self.tasks if t.gpu > 0 and t.allowed_gpu_types == (model,))
+            for model, (cap_g, cap_c) in self.capacity_by_model.items():
                 per_model[model] = {
                     "gpu_capacity": cap_g, "cpu_capacity_cores": cap_c,
-                    "offered_gpu_ratio": offered/(cap_g*duration) if cap_g else 0.,
+                    "offered_gpu_ratio": offered_models[model]/(cap_g*duration) if cap_g else 0.,
                     "reserved_gpu_ratio": (self.model_gpu_area.get(model, 0.)/(cap_g*denominator_sec)
                                            if cap_g*denominator_sec else 0.),
                     "reserved_cpu_ratio": (self.model_cpu_area.get(model, 0.)/(cap_c*denominator_sec)+self.background

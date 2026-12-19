@@ -77,7 +77,7 @@ def read_records(path, key, *, empty_csv_columns=()):
     return rows, metadata
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NodeSpec:
     server_id: str
     cluster_id: str
@@ -89,7 +89,7 @@ class NodeSpec:
     asw_id: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TaskSpec:
     pod_id: str
     gpu: float
@@ -143,7 +143,7 @@ def load_initial_placement(path):
     return result
 
 
-def load_workload(path):
+def load_workload(path, *, compact=False):
     rows, metadata = read_records(path, "tasks")
     result, seen = [], set()
     for row in rows:
@@ -170,9 +170,12 @@ def load_workload(path):
             priority = "OTHER"
         if priority == "OTHER":
             priority = "Other"
+        metadata_fields = ("cluster_id", "duration_match_status", "migratable")
+        task_metadata = ({key: row[key] for key in metadata_fields if key in row}
+                         if compact else dict(row))
         result.append(TaskSpec(pid, gpu, number(row.get("cpu_request_cores"), "cpu_request_cores"),
                                tuple(allowed), number(row.get("submit_time_sec"), "submit_time_sec"),
                                number(row.get("service_sec"), "service_sec", True),
-                               priority, dict(row), optional_label(row, "workload_id")))
+                               priority, task_metadata, optional_label(row, "workload_id")))
     result.sort(key=lambda task: (task.submit_time, task.pod_id))
     return result, {key: value for key, value in metadata.items() if key != "tasks"}

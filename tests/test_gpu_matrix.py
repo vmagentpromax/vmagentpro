@@ -84,7 +84,8 @@ class MatrixTests(unittest.TestCase):
             self.assertTrue(result["ok"], result.get("error"))
 
             # Must mirror write_inputs() exactly: service 5, not the helper default.
-            env = GpuSchedEnv(self.nodes(), [task("p1", 4, 4, service=5.), task("p2", 4, 4, arrival=1., service=5.),
+            env = GpuSchedEnv(self.nodes(), [task("p1", 4, 4, service=5., priority="LP"),
+                                             task("p2", 4, 4, arrival=1., service=5., priority="LP"),
                                              task("p3", 6, 6, arrival=2., service=5., priority="HP")],
                               clock="fast", queue_policy="fcfs", measurement_window=(0., 100.),
                               max_sim_time=100000., seed=42)

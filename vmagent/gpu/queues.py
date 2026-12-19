@@ -89,6 +89,7 @@ class QueueMixin:
                     self._gpu_wait_groups.append([])
                     self._gpu_wait_group_cursors.append(0)
                 self._gpu_wait_groups[index].append((sequence, pid))
+                self._active_gpu_groups.add(index)
         if task.gpu > 0 and self.task_priority.get(pid) == "HP":
             key = (task.gpu, task.cpu, task.allowed_gpu_types)
             index = self._hp_gpu_wait_group_index.get(key)
@@ -98,6 +99,7 @@ class QueueMixin:
                 self._hp_gpu_wait_groups.append([])
                 self._hp_gpu_wait_group_cursors.append(0)
             self._hp_gpu_wait_groups[index].append((sequence, pid))
+            self._active_hp_groups.add(index)
             self._preempt_generation += 1
 
     def _group_head(self, group, cursors, index):
@@ -120,11 +122,21 @@ class QueueMixin:
     def _hp_candidates(self):
         """Earliest still-waiting HP GPU task in each demand group."""
         result = []
-        for index, group in enumerate(self._hp_gpu_wait_groups):
-            head = self._group_head(group, self._hp_gpu_wait_group_cursors, index)
+        for index in sorted(self._active_hp_groups):
+            head = self._group_head(self._hp_gpu_wait_groups[index], self._hp_gpu_wait_group_cursors, index)
             if head is not None:
                 result.append(head)
+            else:
+                self._active_hp_groups.discard(index)
         return sorted(result)
+
+    def _gpu_heads(self):
+        for index in sorted(self._active_gpu_groups):
+            head = self._group_head(self._gpu_wait_groups[index], self._gpu_wait_group_cursors, index)
+            if head is None:
+                self._active_gpu_groups.discard(index)
+            else:
+                yield head
 
     def _hp_first_ready(self):
         """The experimental queue rule: try every HP GPU group head before anything else.
@@ -160,11 +172,7 @@ class QueueMixin:
         max_free_cpu = max(self.free_cpu)
         candidate = self._cpu_wait_candidate(max_free_cpu)
         candidate_sequence = self._queue_seq[candidate] if candidate is not None else math.inf
-        for index, group in enumerate(self._gpu_wait_groups):
-            head = self._group_head(group, self._gpu_wait_group_cursors, index)
-            if head is None:
-                continue
-            sequence, pid = head
+        for sequence, pid in self._gpu_heads():
             if sequence < candidate_sequence:
                 if self._any_fits(self.by_id[pid]):
                     candidate, candidate_sequence = pid, sequence
@@ -201,6 +209,19 @@ class QueueMixin:
         return self._classify_demand(task.gpu, task.cpu, task.allowed_gpu_types)
 
     def _classify_demand(self, gpu, cpu, allowed_models):
+        if self._indexed_free_capacity():
+            models = self.model_nodes if gpu == 0 else tuple(
+                model for model in dict.fromkeys(allowed_models) if model in self.model_nodes)
+            if not models:
+                return "model_unavailable"
+            if self._fits_profiles(gpu, cpu, models):
+                return "direct"
+            if sum(self.capacity_by_model[m][0]-self.model_reserved_gpu[m] for m in models)+EPS < gpu:
+                return "gpu_capacity_shortage"
+            if sum(self.capacity_by_model[m][1]*(1-self.background)
+                   - self.model_reserved_cpu[m] for m in models)+EPS < cpu:
+                return "cpu_capacity_shortage"
+            return "fragmentation"
         if gpu == 0:
             candidates = range(len(self.nodes))
         else:

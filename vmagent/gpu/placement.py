@@ -72,19 +72,23 @@ class PlacementMixin:
                 + (self.free_cpu[j]-task.cpu)/self.nodes[j].cpu_capacity)
 
     def choose_action(self, policy="first_fit"):
-        obs = self.observation()
-        valid = [i for i, allowed in enumerate(obs["avail"]) if allowed]
+        task = self.by_id.get(self.pending_id)
+        if task is None:
+            raise RuntimeError("No placement decision is ready")
+        eligible = (j for j in self._eligible_indices(task) if self._fits(task, j))
+        if policy == "first_fit":
+            picked = next(eligible, None)
+            if picked is None:
+                raise RuntimeError("No placement decision is ready")
+            return picked
+        valid = list(eligible)
         if not valid:
             raise RuntimeError("No placement decision is ready")
-        if policy == "first_fit":
-            return valid[0]
         if policy == "random":
             return self.rng.choice(valid)
         if policy == "best_fit":
-            task = self.by_id[self.pending_id]
             return min(valid, key=lambda j: (self._packing_sum(j, task), j))
         if policy == "worst_fit":
-            task = self.by_id[self.pending_id]
             return min(valid, key=lambda j: (-self._packing_sum(j, task), j))
         raise ValueError("Unknown placement policy: " + str(policy))
 

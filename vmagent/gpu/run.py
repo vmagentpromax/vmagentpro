@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, GpuSchedEnv, load_initial_placement, load_nodes, load_workload
+from .policies import BUILTIN_POLICIES, LEGACY_POLICIES
 from .scenarios import DEFAULT_SCENE_ID, scenarios
 from .spotgpu import (ABLATIONS, ALIASES, CPU_AWARE_MODES, VARIANTS,
                       VICTIM_PREFIXES, VICTIM_SELECTIONS, variant_override)
@@ -26,7 +27,7 @@ def environment_stamp():
 
 def make_environment(nodes_path, tasks_path, initial_placement=None, **options):
     nodes = load_nodes(nodes_path)
-    tasks, metadata = load_workload(tasks_path)
+    tasks, metadata = load_workload(tasks_path, compact=True)
     placement = load_initial_placement(initial_placement) if initial_placement else None
     window = options.pop("measurement_window", metadata.get("measurement_window_sec", [0., 120.]))
     for key, actual in [("gpu_capacity", sum(n.gpu_capacity for n in nodes)),
@@ -49,9 +50,11 @@ def main():
                         help="CSV/JSON of {pod_id, server_id} already running at t=0; the policy "
                              "does not get to re-place these, which is what makes the "
                              "defragmentation benchmark's starting state survive")
-    parser.add_argument("--policy", choices=["first_fit", "best_fit", "worst_fit", "random", "spotgpu"],
-                        help="scheduling policy. spotgpu uses task packing, co-location, eviction "
-                             "history and cost-based preemption")
+    parser.add_argument("--policy", help=f"Legacy policy, one of {', '.join(BUILTIN_POLICIES)}, "
+                                         "a qualified module:Class, or a trusted local Python policy file")
+    parser.add_argument("--record-decisions", action="store_true", help="Export replayable decision JSONL (fast clock)")
+    parser.add_argument("--proactive-period-sec", type=float)
+    parser.add_argument("--proactive-fragmentation-threshold", type=float)
     parser.add_argument("--clock", choices=["realtime", "fast"])
     parser.add_argument("--speed", type=float, default=1., help="realtime simulated seconds per wall-clock second")
     parser.add_argument("--queue-policy", choices=["backfill", "fcfs"])
@@ -115,6 +118,7 @@ def main():
                                  default=None, help="disable SpotGPU preemption")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    explicit_migration = args.migration
     explicit_inputs = any((args.nodes, args.tasks, args.initial_placement))
     if args.scene and explicit_inputs:
         parser.error("--scene cannot be combined with explicit input files")
@@ -137,6 +141,8 @@ def main():
     for key, value in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, preset.get(key, value))
+    if args.policy not in LEGACY_POLICIES:
+        args.migration = explicit_migration
     spotgpu = {}
     if args.spotgpu_ablation:
         spotgpu.update(ABLATIONS[args.spotgpu_ablation])
@@ -152,6 +158,8 @@ def main():
     if args.spotgpu_placement_terms is not None:
         spotgpu["placement_terms"] = tuple(part.strip() for part in args.spotgpu_placement_terms.split(",") if part.strip())
     options = dict(clock=args.clock, speed=args.speed, queue_policy=args.queue_policy,
+                   proactive_period_sec=args.proactive_period_sec,
+                   proactive_fragmentation_threshold=args.proactive_fragmentation_threshold,
                    max_sim_time=args.max_sim_time, cpu_background_fraction=args.cpu_background_fraction,
                    checkpoint_interval=args.checkpoint_interval, seed=args.seed, spotgpu=spotgpu,
                    migration=args.migration, migration_max_plan_moves=args.migration_max_plan_moves,
@@ -172,23 +180,30 @@ def main():
         options["measurement_window"] = [args.measurement_start_seconds,
                                          args.measurement_start_seconds+args.measurement_seconds]
     try:
+        manifest = {"scene_id": scene_id, "nodes": str(args.nodes.resolve()), "tasks": str(args.tasks.resolve()),
+                    "initial_placement": str(args.initial_placement.resolve()) if args.initial_placement else None,
+                    "policy": str(Path(args.policy).resolve()) if Path(args.policy).is_file() else args.policy,
+                    "queue_policy": args.queue_policy, "options": options, "seed": args.seed,
+                    "environment": environment_stamp()}
+        if args.record_decisions:
+            from .replay import input_fingerprints
+            manifest["replay_inputs"] = input_fingerprints(manifest)
         env, metadata = make_environment(args.nodes, args.tasks,
                                          initial_placement=args.initial_placement, **options)
         if args.policy == "spotgpu":
             options["spotgpu"] = env.spotgpu
         print("Loaded {} nodes, {} unique pods; clock={}, policy={}".format(len(env.nodes), len(env.tasks), args.clock, args.policy), flush=True)
         try:
-            env.run(args.policy)
+            env.run(args.policy, record_decisions=args.record_decisions)
         except KeyboardInterrupt:
             env.stop_requested.set()
             with env.lock:
                 env._finish("cancelled")
+        if args.record_decisions and manifest["replay_inputs"] != input_fingerprints(manifest):
+            raise ValueError("Replay inputs changed during the simulation")
         summary = env.export(args.output)
-        manifest = {"scene_id": scene_id, "nodes": str(args.nodes.resolve()), "tasks": str(args.tasks.resolve()),
-                    "initial_placement": str(args.initial_placement.resolve()) if args.initial_placement else None,
-                    "policy": args.policy, "queue_policy": args.queue_policy, "options": options,
-                    "workload_metadata": metadata, "seed": args.seed,
-                    "environment": environment_stamp()}
+        env._close_decision_log()
+        manifest["workload_metadata"] = metadata
         (args.output/"run_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         print("Results: " + str(args.output.resolve()))
