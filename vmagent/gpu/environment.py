@@ -68,7 +68,9 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
                  migration_per_cpu_core_sec=0.1, migration_max_plan_moves=6,
                  migration_max_total_moves=80, reserve_destination=True,
                  release_source_when="end", pause_service=True, block_admission_during_plan=True,
-                 spotgpu=None):
+                 spotgpu=None, *, migration_plan_time_weight=0., migration_two_step_chain=False,
+                 migration_gpu_pause_budget=None, migration_slot_weight=0.,
+                 migration_protected_request=(8., 184.), migration_protected_gpu_type=None):
         if clock not in ("realtime", "fast") or queue_policy not in ("backfill", "fcfs"):
             raise ValueError("Unknown clock or queue policy")
         if migration not in ("none", "one_move", "cheap_multi", "first_multi"):
@@ -91,6 +93,17 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         if checkpoint_interval <= 0:
             raise ValueError("checkpoint_interval must be positive; it is a divisor in the "
                              "victim cost (elapsed // checkpoint_interval)")
+        self.migration_plan_time_weight = number(migration_plan_time_weight,
+                                                 "migration_plan_time_weight")
+        self.migration_gpu_pause_budget = (
+            None if migration_gpu_pause_budget is None
+            else number(migration_gpu_pause_budget, "migration_gpu_pause_budget")
+        )
+        self.migration_slot_weight = number(migration_slot_weight, "migration_slot_weight")
+        protected_gpu, protected_cpu = migration_protected_request
+        self.migration_protected_gpu = number(protected_gpu, "migration_protected_gpu", positive=True)
+        self.migration_protected_cpu = number(protected_cpu, "migration_protected_cpu")
+        self.migration_protected_gpu_type = migration_protected_gpu_type
         if migration_base_sec < 0 or migration_per_gpu_sec < 0 or migration_per_cpu_core_sec < 0:
             raise ValueError("migration pause parameters must be nonnegative")
         if int(migration_max_plan_moves) < 1 or int(migration_max_total_moves) < 1:
@@ -141,6 +154,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
         self.placement_terms = self.spotgpu["placement_terms"]
         self.placement_cpu_aware = self.spotgpu["placement_cpu_aware"]
         self.migration_mode = migration
+        self.migration_two_step_chain = bool(migration_two_step_chain)
         self.migration_base_sec = number(migration_base_sec, "migration_base_sec")
         self.migration_per_gpu_sec = number(migration_per_gpu_sec, "migration_per_gpu_sec")
         self.migration_per_cpu_core_sec = number(migration_per_cpu_core_sec,
@@ -239,6 +253,7 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
             self.migration_gpu_pause_sec = 0.
             self.migration_pause_accrued = 0.
             self.migration_plans_considered = 0
+            self._reset_defragmentation_evaluation()
             # Recorded before the layout is loaded so that `reset` stays the first event
             # and the laid-out pods' `start` events follow it, in that order, rather than
             # appearing before the state they are supposed to be transitions out of. All

@@ -108,6 +108,48 @@ def compare_case(job):
                                                     if opening_waits else ""),
            "moves": summary["migration"]["completed_count"],
            "gpu_pause_seconds": round(summary["migration"]["gpu_pause_sec"], 3)}
+    evaluation = summary["defragmentation_evaluation"]
+    capacity = evaluation["protected_capacity"]
+    evaluated_gpu = evaluation["gpu_start"]
+    a_gpu = evaluated_gpu["a_gpu_300"]
+    row.update(
+        a_gpu_300_pct="" if a_gpu is None else round(100*a_gpu, 3),
+        a_gpu_arrived_gpus=evaluated_gpu["arrived_gpus"],
+        a_gpu_started_within_300_gpus=evaluated_gpu["started_within_300_gpus"],
+        a_gpu_deadline_censored_gpus=evaluated_gpu["deadline_censored_gpus"],
+        high_cpu_8_gpu_deadline_censored_tasks=evaluation["high_cpu_8_gpu_start"]["deadline_censored_tasks"],
+        w_new_gpu_seconds=round(evaluation["w_new_gpu_seconds"], 3),
+        w_new_observed_sec=evaluation["w_new_observed_sec"],
+        c_pause_gpu_seconds=round(evaluation["c_pause_gpu_seconds"], 3),
+        pause_elapsed_gpu_seconds=round(evaluation["pause_elapsed_gpu_seconds"], 3),
+        migration_gpu_pause_budget=summary["migration"].get("gpu_pause_budget_sec", ""),
+        protected_request_gpus=capacity["request_gpu"],
+        protected_request_cpu=capacity["request_cpu"],
+        protected_gpu_type=capacity["gpu_type"],
+        protected_capacity_mean_nodes=capacity["mean_available_nodes"],
+        protected_capacity_last_measured_nodes=capacity["available_nodes_last_measured_interval"],
+        protected_capacity_node_seconds=round(capacity["node_seconds"], 3),
+        evaluation_observed_sec=evaluation["observed_measurement_sec"],
+    )
+    for size in ("1", "2", "4", "8"):
+        stats = evaluation["gpu_start_by_request_gpus"].get(size, {})
+        ratio = stats.get("a_gpu_300")
+        row[f"a_gpu_{size}_card_300_pct"] = "" if ratio is None else round(100*ratio, 3)
+        row[f"a_gpu_{size}_card_deadline_censored_gpus"] = stats.get("deadline_censored_gpus", 0)
+    for reason, seconds in evaluation["gpu_wait_task_seconds"].items():
+        row[f"gpu_wait_{reason}_task_seconds"] = round(seconds, 3)
+        row[f"high_cpu_8_gpu_wait_{reason}_task_seconds"] = round(
+            evaluation["high_cpu_8_gpu_wait_task_seconds"][reason], 3)
+    completion = summary["completion_evaluation"]
+    row["completion_measurement_window_complete"] = completion["measurement_window_complete"]
+    row["completion_window_observed_sec"] = completion["window_observed_seconds"]
+    row["jct_followup_until_sec"] = completion["jct_followup_until_sec"]
+    for name, metrics in completion["by_cohort"].items():
+        for key, value in metrics.items():
+            if key == "window_end_completion_rate":
+                row[f"{name}_window_end_completion_pct"] = "" if value is None else round(100*value, 3)
+            else:
+                row[f"{name}_{key}"] = round(value, 3) if isinstance(value, float) else value
     print(f'{manifest["id"]} {preset}: {summary["end_reason"]}, '
           f'HP 300s启动率={row["hp_gpu_start_rate_within_300s_pct"]}% '
           f'(分母{row["hp_gpu_slo_cohort"]}), LP JCT={row["lp_gpu_mean_jct_hours"]}h '

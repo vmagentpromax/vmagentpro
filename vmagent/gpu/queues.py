@@ -198,18 +198,21 @@ class QueueMixin:
         separately by _rejection_reason against empty nodes, so a task classified
         here as a capacity shortage may still be rejected later.
         """
-        if task.gpu == 0:
+        return self._classify_demand(task.gpu, task.cpu, task.allowed_gpu_types)
+
+    def _classify_demand(self, gpu, cpu, allowed_models):
+        if gpu == 0:
             candidates = range(len(self.nodes))
         else:
             candidates = set()
-            for model in task.allowed_gpu_types:
+            for model in allowed_models:
                 candidates.update(self.model_nodes.get(model, ()))
             if not candidates:
                 return "model_unavailable"
-        if any(self._fits(task, j) for j in candidates):
+        if any(self.free_gpu[j]+EPS >= gpu and self.free_cpu[j]+EPS >= cpu for j in candidates):
             return "direct"
-        if sum(self.free_gpu[j] for j in candidates)+EPS < task.gpu:
+        if sum(self.free_gpu[j] for j in candidates)+EPS < gpu:
             return "gpu_capacity_shortage"
-        if sum(self.free_cpu[j] for j in candidates)+EPS < task.cpu:
+        if sum(self.free_cpu[j] for j in candidates)+EPS < cpu:
             return "cpu_capacity_shortage"
         return "fragmentation"

@@ -69,6 +69,18 @@ def main():
                              "decision-for-decision on 400 random layouts, 160 of which moved "
                              "pods). Kept accepted because archived benchmark tables name it. "
                              "This is NOT the paper's IPC — see migration.py's header")
+    parser.add_argument("--migration-plan-time-weight", type=float, default=0.,
+                        help="GPU-seconds charged per second of plan duration in cheap_multi")
+    parser.add_argument("--migration-two-step-chain", action="store_true",
+                        help="allow cheap_multi to make room on a migration destination first")
+    parser.add_argument("--migration-gpu-pause-budget", type=float,
+                        help="cap committed GPU-seconds of migration pause per run")
+    parser.add_argument("--migration-slot-weight", type=float,
+                        help="GPU-seconds credited for each extra node able to fit the protected request")
+    parser.add_argument("--migration-protected-request", type=float, nargs=2, metavar=("GPU", "CPU"),
+                        help="protected request shape for cheap_multi (default: 8 GPUs and 184 CPU cores)")
+    parser.add_argument("--migration-protected-gpu-type",
+                        help="count only nodes of this GPU type for the protected request")
     parser.add_argument("--migration-max-plan-moves", type=int, default=6)
     parser.add_argument("--migration-max-total-moves", type=int, default=80)
     parser.add_argument("--migration-base-sec", type=float, default=20.)
@@ -119,7 +131,9 @@ def main():
     args.output = args.output or ROOT / "outputs/gpu" / (scene_id or "latest")
     defaults = {"policy": "first_fit", "clock": "realtime", "queue_policy": "backfill",
                 "measurement_start_seconds": 0., "measurement_seconds": None, "max_sim_time": 600.,
-                "cpu_background_fraction": 0., "checkpoint_interval": 3600., "seed": 42, "migration": "none"}
+                "cpu_background_fraction": 0., "checkpoint_interval": 3600., "seed": 42, "migration": "none",
+                "migration_gpu_pause_budget": None, "migration_slot_weight": 0.,
+                "migration_protected_request": (8., 184.), "migration_protected_gpu_type": None}
     for key, value in defaults.items():
         if getattr(args, key) is None:
             setattr(args, key, preset.get(key, value))
@@ -142,6 +156,12 @@ def main():
                    checkpoint_interval=args.checkpoint_interval, seed=args.seed, spotgpu=spotgpu,
                    migration=args.migration, migration_max_plan_moves=args.migration_max_plan_moves,
                    migration_max_total_moves=args.migration_max_total_moves,
+                   migration_plan_time_weight=args.migration_plan_time_weight,
+                   migration_two_step_chain=args.migration_two_step_chain,
+                   migration_gpu_pause_budget=args.migration_gpu_pause_budget,
+                   migration_slot_weight=args.migration_slot_weight,
+                   migration_protected_request=args.migration_protected_request,
+                   migration_protected_gpu_type=args.migration_protected_gpu_type,
                    migration_base_sec=args.migration_base_sec,
                    migration_per_gpu_sec=args.migration_per_gpu_sec,
                    migration_per_cpu_core_sec=args.migration_per_cpu_core_sec,

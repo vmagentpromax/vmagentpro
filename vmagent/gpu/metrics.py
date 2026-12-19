@@ -26,8 +26,14 @@ the ledger is incremental rather than recomputed.
 """
 import math
 import time
+from collections import Counter
 
 from .contract import EPS
+
+START_DEADLINE_SEC = 300.
+NEW_GPU_WORK_SEC = 3600.
+WAIT_REASONS = ("fragmentation", "gpu_capacity_shortage", "cpu_capacity_shortage",
+                "model_unavailable", "direct")
 
 
 def interval_overlap(start_a, end_a, start_b, end_b):
@@ -152,6 +158,173 @@ def percentile_linear(values, fraction):
 
 
 class MetricsMixin:
+    def _reset_defragmentation_evaluation(self):
+        self.defrag_gpu_cohort = {
+            task.pod_id: task for task in self.tasks
+            if task.gpu > 0 and task.pod_id not in self.initial_placement
+            and self.measure_start <= task.submit_time < self.measure_end
+        }
+        self.defrag_first_starts = {}
+        self.defrag_wait_demands = Counter()
+        self.defrag_running_gpus = 0.
+        self.defrag_wait_seconds = Counter()
+        self.defrag_high_cpu_wait_seconds = Counter()
+        self.defrag_new_work_end = min(self.measure_end, self.measure_start+NEW_GPU_WORK_SEC)
+        self.defrag_new_work_gpu_seconds = 0.
+        self.defrag_committed_pause_gpu_seconds = 0.
+        self.defrag_elapsed_pause_gpu_seconds = 0.
+        self.defrag_slot_node_seconds = 0.
+        self.defrag_last_measured_slots = None
+
+    def _record_defragmentation_transition(self, pid, previous, current):
+        task = self.defrag_gpu_cohort.get(pid)
+        if task is None:
+            return
+        demand = (task.gpu, task.cpu, task.allowed_gpu_types)
+        if previous == "waiting":
+            self.defrag_wait_demands[demand] -= 1
+            if self.defrag_wait_demands[demand] == 0:
+                del self.defrag_wait_demands[demand]
+        if current == "waiting":
+            self.defrag_wait_demands[demand] += 1
+        if previous == "running":
+            self.defrag_running_gpus -= task.gpu
+        if current == "running":
+            self.defrag_running_gpus += task.gpu
+            self.defrag_first_starts.setdefault(pid, self.current_time)
+
+    def _integrate_defragmentation_evaluation(self, target, overlap, migrating_id, migrating_gpu, slots):
+        if overlap <= 0.:
+            return
+        work_span = interval_overlap(self.current_time, target, self.measure_start, self.defrag_new_work_end)
+        paused_new_gpus = (migrating_gpu if migrating_id in self.defrag_gpu_cohort
+                           and migrating_id in self.running else 0.)
+        self.defrag_new_work_gpu_seconds += max(0., self.defrag_running_gpus-paused_new_gpus)*work_span
+        self.defrag_elapsed_pause_gpu_seconds += migrating_gpu*overlap
+        self.defrag_slot_node_seconds += slots*overlap
+        self.defrag_last_measured_slots = slots
+        for demand, count in self.defrag_wait_demands.items():
+            reason = self._classify_demand(*demand)
+            seconds = count*overlap
+            self.defrag_wait_seconds[reason] += seconds
+            if demand[0] == 8 and demand[1] >= 184:
+                self.defrag_high_cpu_wait_seconds[reason] += seconds
+
+    def _defragmentation_evaluation(self):
+        def tally(records):
+            stats = {key: sum(row[i] for row in records) for i, key in enumerate((
+                "arrived_tasks", "arrived_gpus", "started_within_300_tasks", "started_within_300_gpus",
+                "deadline_censored_tasks", "deadline_censored_gpus"))}
+            gpus = stats["arrived_gpus"]
+            stats["a_gpu_300"] = stats["started_within_300_gpus"]/gpus if gpus else None
+            return stats
+
+        all_requests, high_cpu = [], []
+        by_size = {}
+        for pid, task in self.defrag_gpu_cohort.items():
+            status = self.records[pid]["status"]
+            if status == "not_arrived":
+                continue
+            started = self.defrag_first_starts.get(pid)
+            deadline = task.submit_time+START_DEADLINE_SEC
+            on_time = started is not None and started <= deadline+EPS
+            censored = started is None and status != "rejected" and self.current_time+EPS < deadline
+            row = (1, task.gpu, int(on_time), task.gpu*on_time, int(censored), task.gpu*censored)
+            all_requests.append(row)
+            by_size.setdefault(task.gpu, []).append(row)
+            if task.gpu == 8 and task.cpu >= 184:
+                high_cpu.append(row)
+        observed_sec = interval_overlap(self.measure_start, self.current_time,
+                                        self.measure_start, self.measure_end)
+        work_end = min(self.defrag_new_work_end, max(self.current_time, self.measure_start))
+        return {
+            "start_deadline_sec": START_DEADLINE_SEC,
+            "gpu_start": tally(all_requests),
+            "gpu_start_by_request_gpus": {f"{size:g}": tally(rows) for size, rows in sorted(by_size.items())},
+            "high_cpu_8_gpu_start": tally(high_cpu),
+            "w_new_gpu_seconds": self.defrag_new_work_gpu_seconds,
+            "w_new_window_sec": [self.measure_start, self.defrag_new_work_end],
+            "w_new_observed_sec": work_end-self.measure_start,
+            "c_pause_gpu_seconds": self.defrag_committed_pause_gpu_seconds,
+            "pause_elapsed_gpu_seconds": self.defrag_elapsed_pause_gpu_seconds,
+            "gpu_wait_task_seconds": {reason: self.defrag_wait_seconds[reason] for reason in WAIT_REASONS},
+            "high_cpu_8_gpu_wait_task_seconds": {
+                reason: self.defrag_high_cpu_wait_seconds[reason] for reason in WAIT_REASONS
+            },
+            "protected_capacity": {
+                "request_gpu": self.migration_protected_gpu,
+                "request_cpu": self.migration_protected_cpu,
+                "gpu_type": self.migration_protected_gpu_type,
+                "node_seconds": self.defrag_slot_node_seconds,
+                "mean_available_nodes": self.defrag_slot_node_seconds/observed_sec if observed_sec else None,
+                "available_nodes_last_measured_interval": self.defrag_last_measured_slots,
+            },
+            "observed_measurement_sec": observed_sec,
+        }
+
+    def _completion_evaluation(self):
+        """Separate the arrival cohort from completions taking place in the window."""
+        start, end = self.measure_start, self.measure_end
+        window_complete = self.current_time >= end or self.end_reason == "drained"
+        observed_seconds = interval_overlap(start, self.current_time, start, end)
+        groups = ("all", "cpu_only", "gpu", "hp_gpu", "lp_gpu", "large_gpu", "high_cpu_8_gpu")
+        counts = {group: Counter() for group in groups}
+        jcts = {group: [] for group in groups}
+        for task in self.tasks:
+            record = self.records[task.pod_id]
+            status = record["status"]
+            finish = record["finish_time_sec"] if status == "completed" else None
+            in_arrival_cohort = (start <= task.submit_time < end
+                                 and status != "not_arrived" and task.pod_id not in self.initial_placement)
+            finished_in_window = finish is not None and start <= finish < end
+            if not in_arrival_cohort and not finished_in_window:
+                continue
+
+            task_groups = ["all", "gpu" if task.gpu > 0 else "cpu_only"]
+            if task.gpu > 0 and task.priority in ("HP", "LP"):
+                task_groups.append(f"{task.priority.lower()}_gpu")
+            if task.gpu >= 4:
+                task_groups.append("large_gpu")
+            if task.gpu == 8 and task.cpu >= 184:
+                task_groups.append("high_cpu_8_gpu")
+
+            for group in task_groups:
+                counter = counts[group]
+                if finished_in_window:
+                    counter["window_completion_events"] += 1
+                if in_arrival_cohort:
+                    counter["arrived_tasks"] += 1
+                    if finish is not None:
+                        jcts[group].append(finish-task.submit_time)
+                        if finish <= end:
+                            counter["window_end_completed_tasks"] += 1
+                    elif status == "rejected":
+                        counter["rejected_tasks"] += 1
+
+        result = {}
+        for group in groups:
+            counter, values = counts[group], sorted(jcts[group])
+            arrivals = counter["arrived_tasks"]
+            window_done = counter["window_end_completed_tasks"]
+            completion_events = counter["window_completion_events"]
+            result[group] = {
+                "arrived_tasks": arrivals,
+                "jct_completed_tasks": len(values),
+                "jct_unfinished_tasks": arrivals-len(values)-counter["rejected_tasks"],
+                "rejected_tasks": counter["rejected_tasks"],
+                "p95_jct_sec": percentile_nearest_rank(values, .95) if values else None,
+                "window_end_completed_tasks": window_done if window_complete else None,
+                "window_end_completion_rate": window_done/arrivals if window_complete and arrivals else None,
+                "window_completion_events": completion_events,
+                "completion_throughput_tasks_per_hour": (3600.*completion_events/(end-start)
+                                                          if window_complete else None),
+            }
+        return {"measurement_window_sec": [start, end],
+                "window_observed_seconds": observed_seconds,
+                "measurement_window_complete": window_complete,
+                "jct_followup_until_sec": self.current_time,
+                "by_cohort": result}
+
     def _integrate_to(self, target):
         if target < self.current_time-EPS:
             raise RuntimeError("Clock moved backwards")
@@ -165,9 +338,11 @@ class MetricsMixin:
         # break-before-make. Subtracting one copy, which this did first, leaves the
         # pod counted once throughout its pause and reads A_GPU too high by exactly
         # the migrated GPU-seconds.
-        paused = 0.
+        paused = in_flight_gpu = 0.
+        migrating_id = None
         if self.migration_current is not None:
-            in_flight_gpu = self.by_id[self.migration_current["pod_id"]].gpu
+            migrating_id = self.migration_current["pod_id"]
+            in_flight_gpu = self.by_id[migrating_id].gpu
             counted = (1 if self.reserve_destination else 0) \
                 + (1 if self.release_source_when == "end" else 0)
             paused = in_flight_gpu*counted
@@ -191,13 +366,17 @@ class MetricsMixin:
         self.queue_area += len(self.waiting)*overlap
         partial = 0
         stranded = 0.
+        protected_slots = 0
         for j, node in enumerate(self.nodes):
             used = node.gpu_capacity-self.free_gpu[j]
             if EPS < used < node.gpu_capacity-EPS:
                 partial += 1
                 stranded += node.gpu_capacity-used
+            if overlap > 0 and self._protected_slot(j, self.free_gpu[j], self.free_cpu[j]):
+                protected_slots += 1
         self.partial_node_time += partial*overlap
         self.stranded_gpu_time += stranded*overlap
+        self._integrate_defragmentation_evaluation(target, overlap, migrating_id, in_flight_gpu, protected_slots)
         self.current_time = target
 
     def _record(self, kind, pod_id=None):
@@ -208,6 +387,7 @@ class MetricsMixin:
                 self.status_counts[previous] -= 1
                 self.status_counts[current] += 1
                 self.last_recorded_status[pod_id] = current
+                self._record_defragmentation_transition(pod_id, previous, current)
         gpu = self.total_gpu-sum(self.free_gpu)
         foreground_cpu = self.total_cpu*(1-self.background)-sum(self.free_cpu)
         self.peak_gpu = max(self.peak_gpu, gpu)
@@ -540,4 +720,6 @@ class MetricsMixin:
                     "topology": self._topology_metrics(),
                     "block_classification": self._block_classification(),
                     "migration": self._migration_metrics(),
+                    "defragmentation_evaluation": self._defragmentation_evaluation(),
+                    "completion_evaluation": self._completion_evaluation(),
                     "reservation_metrics_are_not_SM_or_CPU_execution_utilization": True}
