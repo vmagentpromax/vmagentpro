@@ -430,6 +430,16 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .message:empty { display: none; }
 .downloads { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .downloads h3 { margin: 0 0 8px; font-size: 12px; }
+.generated-files { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.generated-files li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 0;
+}
+.generated-files code { margin-right: auto; overflow-wrap: anywhere; }
+.generated-files a { color: #1d4ed8; }
 #download-metrics {
   display: inline-block;
   padding: 6px 9px;
@@ -496,13 +506,14 @@ main { min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .node-fit.danger { color: var(--danger); background: #fef2f2; }
 #replay-fork-status { min-height: 1.65em; margin-top: 4px; }
 #replay-decision .replay-table { scrollbar-gutter: stable; }
-.replay-candidate-table { table-layout: fixed; min-width: 575px; }
+.replay-candidate-table { table-layout: fixed; min-width: 620px; }
 .candidate-kind-col { width: 50px; }
-.candidate-score-col { width: 85px; }
+.candidate-score-col { width: 130px; }
 .candidate-cost-col { width: 120px; }
 .candidate-pick-col { width: 115px; }
 .candidate-detail { white-space: normal; overflow-wrap: anywhere; }
 .candidate-score { font-variant-numeric: tabular-nums; }
+.candidate-score-calculation { display: block; white-space: normal; overflow-wrap: anywhere; }
 .replay-candidate-table tbody .selected-action { background: #ecfdf5; }
 .replay-candidate-table .btn { min-height: 32px; padding: 5px 9px; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }

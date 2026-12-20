@@ -661,6 +661,17 @@ document.addEventListener("keydown", event => {
 
 function render(state) {
   const previousStatus = lastState?.status;
+  const inputFiles = state.generated_input_files || [];
+  if (lastState?.run_id !== state.run_id ||
+      (lastState?.generated_input_files || []).join(",") !== inputFiles.join(",")) {
+    $("generated-input-files").innerHTML = inputFiles.map(name => {
+      const url = `/api/generated-input/${encodeURIComponent(state.run_id)}/${encodeURIComponent(name)}`;
+      return `<li><code>${esc(name)}</code>
+        <a href="${url}" target="_blank" rel="noopener" aria-label="查看 ${esc(name)}">查看</a>
+        <a href="${url}?download=1" download aria-label="下载 ${esc(name)}">下载</a></li>`;
+    }).join("");
+  }
+  $("generated-inputs").hidden = inputFiles.length === 0;
   if (lastState?.run_id !== state.run_id) costScope = "window";
   lastState = state;
   document.dispatchEvent(new CustomEvent("dashboard-state", {detail:state}));

@@ -84,7 +84,7 @@
         <h2>运行配置</h2>
       </div>
 
-      <label class="field">调度策略
+      <label class="field">下次实验的调度策略
         <select id="policy" disabled>
           <option value="">正在加载策略</option>
         </select>
@@ -152,6 +152,10 @@
       <div id="downloads" class="downloads" hidden>
         <h3>下载本次结果</h3>
         <a id="download-metrics" download>三类指标</a>
+      </div>
+      <div id="generated-inputs" class="downloads" hidden>
+        <h3>本次生成的场景文件</h3>
+        <ul id="generated-input-files" class="generated-files"></ul>
       </div>
     </section>
 
@@ -262,7 +266,8 @@
       </section>
       <section id="replay-decision" class="card section" hidden>
         <div class="section-title"><h2>候选动作</h2><span id="replay-request" class="pill neutral"></span></div>
-        <p class="hint"><span id="replay-policy"></span>分数越低越优先，同分按候选顺序决定。</p>
+        <p class="hint"><strong id="replay-policy"></strong></p>
+        <p class="hint" id="replay-score-rule">分数越低越优先，同分按候选顺序决定。</p>
         <p id="replay-fork-status" class="hint" role="status"></p>
         <div class="table-wrap replay-table">
           <table class="replay-candidate-table">

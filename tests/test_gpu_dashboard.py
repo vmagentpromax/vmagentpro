@@ -71,6 +71,21 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual("completed", final["status"])
         self.assertEqual(3, final["summary"]["node_count"])
         self.assertEqual([0, 20], final["summary"]["measurement_window_sec"])
+        files = ("nodes.csv", "tasks.csv", "initial_placement.csv", "scenario.json")
+        self.assertEqual(set(files), set(final["generated_input_files"]))
+        for name in files:
+            path = f"/api/generated-input/{run_id}/{name}"
+            expected = (self.state.runs[run_id]["output"]/"inputs"/name).read_bytes()
+            with urlopen(self.url+path, timeout=20) as response:
+                self.assertEqual("text/plain", response.headers.get_content_type())
+                self.assertIsNone(response.headers.get("Content-Disposition"))
+                self.assertEqual(expected, response.read())
+            with urlopen(self.url+path+"?download=1", timeout=20) as response:
+                self.assertEqual(f'attachment; filename="{name}"', response.headers["Content-Disposition"])
+                self.assertEqual(expected, response.read())
+        with self.assertRaises(HTTPError) as unknown:
+            self.request(f"/api/generated-input/{run_id}/metrics.json")
+        self.assertEqual(404, unknown.exception.code)
         metrics = self.get_json(f"/api/download/{run_id}/metrics.json")
         self.assertEqual(final["metrics"], metrics)
         self.assertEqual(final["summary"]["reserved_gpu_ratio"], metrics["resource_efficiency"]["reserved_gpu_ratio"])
@@ -114,6 +129,10 @@ class DashboardTests(unittest.TestCase):
                                         "policy": "unified_cost_aware", "record_decisions": True})
         source = self.wait_finished()
         self.assertEqual(source["status"], "completed")
+        self.assertNotIn("generated_input_files", source)
+        with self.assertRaises(HTTPError) as unknown:
+            self.request(f"/api/generated-input/{run['run_id']}/tasks.csv")
+        self.assertEqual(404, unknown.exception.code)
         self.assertEqual(source["metrics"]["scheduling_cost"]["preemptions"], 1)
         self.assertTrue(source["replay_available"])
         checkpoint = self.get_json(f"/api/replay?run_id={run['run_id']}&time_sec=10")

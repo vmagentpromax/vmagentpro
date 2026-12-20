@@ -21,6 +21,7 @@ from .spotgpu import DEFAULTS as SPOTGPU_DEFAULTS
 STATIC = Path(__file__).with_name("static")
 RESULT_FILES = {"summary.json", "metrics.json", "tasks.csv", "events.csv", "resource_history.csv",
                 "nodes_final.csv", "run_manifest.json"}
+GENERATED_INPUT_FILES = (*SCENE_FILES.values(), "scenario.json")
 
 BUILTIN_DATASETS = scenarios()
 SYNTHETIC_PRESETS = {
@@ -207,6 +208,10 @@ class DashboardState:
                 result["metrics"] = json.loads((run["output"]/"metrics.json").read_text(encoding="utf-8"))
                 result["replay_available"] = (run["status"] == "completed"
                                               and (run["output"]/"decisions.jsonl").is_file())
+            if run["status"] == "completed" and "synthetic_config" in run["manifest"]:
+                result["generated_input_files"] = [
+                    name for name in GENERATED_INPUT_FILES if (run["output"]/"inputs"/name).is_file()
+                ]
             return result
 
     def replay_folder(self, run_id):
@@ -306,6 +311,22 @@ def handler_class(state):
                                                    decision_id=decision, time_sec=at))
                 except (ValueError, KeyError, OSError) as exc:
                     self.send_json({"error": str(exc)}, 400)
+            elif path.startswith("/api/generated-input/"):
+                parts = path.split("/")
+                if len(parts) != 5 or parts[4] not in GENERATED_INPUT_FILES:
+                    return self.send_json({"error": "Unknown generated input file"}, 404)
+                run = state.runs.get(parts[3])
+                if run is None or "synthetic_config" not in run.get("manifest", {}):
+                    return self.send_json({"error": "Unknown generated input file"}, 404)
+                if run["status"] != "completed":
+                    return self.send_json({"error": "Generated inputs become available after completion"}, 409)
+                file = run["output"]/"inputs"/parts[4]
+                try:
+                    data = file.read_bytes()
+                except OSError:
+                    return self.send_json({"error": "Generated input file unavailable"}, 404)
+                download = parse_qs(url.query).get("download") == ["1"]
+                self.send_bytes(data, "text/plain; charset=utf-8", filename=file.name if download else None)
             elif path.startswith("/api/download/"):
                 parts = path.split("/")
                 if len(parts) != 5 or parts[3] not in state.runs or parts[4] not in RESULT_FILES:

@@ -11,6 +11,7 @@
   ];
   let runId = null, ready = false, frames = null, index = 0, checkpoint = null, pendingIndex = null;
   let loadVersion = 0, seekVersion = 0, branchVersion = 0;
+  let manifestPolicy = null;
   let playing = false, playTimer, compare = null, branching = false;
   let branchCursors = [];
 
@@ -53,6 +54,7 @@
     if (runId !== nextId) {
       runId = nextId;
       ready = false;
+      manifestPolicy = null;
       frames = checkpoint = compare = null;
       branchCursors = [];
       index = 0;
@@ -152,19 +154,41 @@
     $("replay-decision").hidden = false;
     $("replay-request").textContent = decision.pod_id
       ? `${decision.pod_id} · ${fmt(request.gpu)} GPU / ${fmt(request.cpu)} 核` : "主动整理";
-    $("replay-policy").textContent = result.policy ? `当前策略 ${policyLabels[result.policy] || result.policy} · ` : "";
+    const policy = result.policy;
+    $("replay-policy").textContent = policy
+      ? `本轮实验使用的策略：${policyLabels[policy] || policy}`
+      : "本轮实验的策略未提供";
+    const rule = scoreRule(policy);
+    $("replay-score-rule").textContent = `${rule}分数越低越优先，同分按候选顺序决定。`;
     if (!branching && !compare) {
       $("replay-fork-status").textContent = decision.candidates.length === 1 ? "本步无其他候选。" : "";
     }
     $("replay-candidates").innerHTML = decision.candidates.map((action, i) => {
       const selected = i === decision.selected;
       const score = decision.scores[i];
+      const calculation = scoreCalculation(policy, action);
       return `<tr${selected ? ' class="selected-action"' : ""}><td>${esc(actions[action.kind])}</td>
-        <td class="candidate-detail">${describeAction(action)}</td><td class="candidate-score" title="${score}">${fmt(score, 6)}</td>
+        <td class="candidate-detail">${describeAction(action)}</td>
+        <td class="candidate-score" title="${score}">${fmt(score, 6)}${calculation}</td>
         <td>${actionCost(action)}</td>
         <td>${selected ? '<span class="pill success">原动作</span>' :
           `<button class="btn ghost" type="button" data-candidate="${i}" ${branching || playing || pendingIndex !== null ? "disabled" : ""}>改选并对比</button>`}</td></tr>`;
     }).join("");
+  }
+
+  function scoreRule(policy) {
+    if (policy === "unified_first_fit") return "放置得 0 分，等待得 1 分。";
+    if (policy === "unified_cost_aware") {
+      return "放置得 0 分，等待得 2 分。为当前任务执行抢占或迁移时，评分为 1 + 代价 ÷ (1 + 代价)，代价按 GPU·s 的数值计算。";
+    }
+    return "";
+  }
+
+  function scoreCalculation(policy, action) {
+    if (policy !== "unified_cost_aware" || !action.pod_id
+        || !["preempt", "migrate"].includes(action.kind) || !Number.isFinite(action.gpu_cost_sec)) return "";
+    const cost = action.gpu_cost_sec;
+    return `<small class="candidate-score-calculation">1 + ${fmt(cost, 6)} ÷ ${fmt(1 + cost, 6)}</small>`;
   }
 
   function describeAction(action) {
@@ -214,6 +238,13 @@
       const query = new URLSearchParams({run_id:runId, decision_id:frame.id});
       const result = await api(`/api/replay?${query}`);
       if (version !== seekVersion) return;
+      if (!result.policy) {
+        manifestPolicy ??= api(`/api/download/${encodeURIComponent(runId)}/run_manifest.json`)
+          .then(manifest => manifest.policy)
+          .catch(() => null);
+        result.policy = await manifestPolicy;
+        if (version !== seekVersion) return;
+      }
       pendingIndex = null;
       index = targetIndex;
       checkpoint = result;
