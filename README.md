@@ -20,6 +20,26 @@ python -m vmagent.gpu.run --scene 02_01
 
 当前内置 01 碎片整理、02 抢占、03 GPU/CPU 强度三类实验，含 12 个基准场景及 `02_02_cold` 无预热对照，每组约 12 万条正式到达。选机、开窗背景、时间重建及对照命令见[场景索引](scenarios/00_INDEX.md)。
 
+## 五项任务验收
+
+| 任务 | 验收入口 | 检查结果 |
+| --- | --- | --- |
+| 1. 可配置场景生成 | 按[配置与运行指南](docs/synthetic-scenarios.md)分别使用 JSON 和 YAML 配置。修改节点数、机型配比、GPU / CPU 负载、优先级、突发波次和初始碎片。 | 检查生成目录中的 `nodes.csv`、`tasks.csv`、`initial_placement.csv` 和 `scenario.json`。 |
+| 2. 小 / 中 / 大及综合场景 | 在[合成场景套件](docs/synthetic-scenario-suite.md)选择 30、150、600 或 1,000 台预设，并复现综合场景。 | 核对各规模的机型与卡数，并在综合场景的 `summary.json` 和 `events.csv` 中核对碎片阻塞、抢占和 GPU / CPU 双高压。 |
+| 3. 网页配置与统一指标 | 启动下方的实验台，选择合成场景预设，修改场景参数，再从策略列表选择策略并运行。 | 在「运行与指标」中检查资源效率、服务质量、调度代价，并下载 `metrics.json` 核对。 |
+| 4. 交互回放与分叉对比 | 在实验台选择综合预设和 `Unified Cost-Aware`，勾选「记录决策以启用回放与分叉」。运行结束后进入「回放与对比」。 | 测试播放、暂停、前后单步和关键事件跳转。检查每台服务器的 GPU / CPU 占用、碎片分布和候选评分，点击「改选并对比」查看同一决策前状态的两条后续曲线。 |
+| 5. 规模扩展性压测 | 按[规模压测报告](docs/synthetic-scale.md)运行下方命令，或追加 `--sizes 30 150` 快速验收。Windows 需安装 `psutil`。 | 在 `outputs/scale/scale.json` 核对 5 种规模 × 3 种拓扑 × 2 种记录模式的耗时、峰值内存和日志大小。 |
+
+在仓库根目录运行对应命令。实验台地址为 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。
+
+```powershell
+python -m vmagent.gpu.dashboard
+```
+
+```powershell
+python -m tools.unified_scale --output outputs/scale
+```
+
 ## 输入与输出
 
 | | 内容 |
