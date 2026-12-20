@@ -45,6 +45,70 @@ class UnifiedSchedulingTests(unittest.TestCase):
         self.assertEqual(env.records["large"]["start_time_sec"], 10.)
         self.assertEqual(result["wasted_gpu_sec"], 20.)
 
+    def test_scheduling_cost_window_and_episode_are_distinct(self):
+        migrating = fragmented_env(measurement_window=(0., 11.))
+        migrating.run("unified_cost_aware")
+        metrics = migrating.grouped_metrics()
+        cost = metrics["scheduling_cost"]
+        self.assertEqual(cost["migration"]["completed_count"], 1)
+        self.assertEqual(cost["migration"]["gpu_units_moved"], 2.)
+        self.assertEqual(cost["migration"]["gpu_pause_accrued_sec"], 4.)
+        self.assertEqual(cost["window"]["migration"], {
+            "completed_count": 0, "gpu_units_moved": 2., "gpu_pause_accrued_sec": 2.})
+        self.assertEqual(metrics["by_task_group"]["lp_gpu"]["scheduling_cost"]["window"]["migration"],
+                         cost["window"]["migration"])
+        self.assertEqual(metrics["by_task_group"]["hp_gpu"]["scheduling_cost"]["window"]["migration"],
+                         {"completed_count": 0, "gpu_units_moved": 0., "gpu_pause_accrued_sec": 0.})
+
+        # An eviction at the cutoff contributes no in-window event count;
+        # its discarded work may still have occurred before the cutoff.
+        preempting = fragmented_env(measurement_window=(0., 10.), migration_base_sec=30.)
+        preempting.run("unified_cost_aware")
+        metrics = preempting.grouped_metrics()
+        cost = metrics["scheduling_cost"]
+        self.assertEqual(cost["preemptions"], 1)
+        self.assertEqual(cost["preemptions_with_loss"], 1)
+        self.assertEqual(cost["window"]["preemptions"], 0)
+        self.assertEqual(cost["window"]["preemptions_with_loss"], 0)
+        self.assertEqual(cost["window"]["wasted_gpu_sec"], 20.)
+        self.assertEqual(metrics["by_task_group"]["lp_gpu"]["scheduling_cost"]["window"], cost["window"])
+
+    def test_grouped_metrics_preserve_cluster_denominators_and_task_attribution(self):
+        nodes = [NodeSpec("n", "c", "H20", 4., 8.)]
+        tasks = [TaskSpec("lp", 4., 2., ("H20",), 0., 30., "LP"),
+                 TaskSpec("hp", 4., 2., ("H20",), 10., 10., "HP"),
+                 TaskSpec("cpu", 0., 2., (), 1., 10., "HP")]
+        env = GpuSchedEnv(nodes, tasks, clock="fast", measurement_window=(0., 60.),
+                          cpu_background_fraction=.25)
+        env.run("unified_cost_aware")
+        metrics = env.grouped_metrics()
+        groups = metrics["by_task_group"]
+        cpu, gpu = groups["cpu_only"], groups["gpu"]
+        for resource in ("offered_gpu_ratio", "reserved_gpu_ratio", "effective_gpu_ratio",
+                         "offered_cpu_ratio", "reserved_cpu_ratio"):
+            background = .25 if "cpu" in resource else 0.
+            self.assertAlmostEqual(cpu["resource_efficiency"][resource] + gpu["resource_efficiency"][resource]
+                                   + background, metrics["resource_efficiency"][resource])
+        self.assertEqual(cpu["resource_efficiency"]["offered_gpu_ratio"], 0.)
+        self.assertNotIn("fragmentation", cpu["resource_efficiency"])
+        self.assertIsNone(cpu["service_quality"]["hp_gpu_start_rate_within_slo"])
+        self.assertIsNone(cpu["service_quality"]["lp_gpu_mean_jct_sec"])
+        self.assertEqual(cpu["service_quality"]["task_count"], 1)
+        self.assertEqual(gpu["service_quality"]["task_count"], 2)
+        self.assertEqual(groups["lp_gpu"]["scheduling_cost"]["preemptions"], 1)
+        self.assertEqual(groups["hp_gpu"]["scheduling_cost"]["preemptions"], 0)
+        self.assertAlmostEqual(gpu["scheduling_cost"]["wasted_gpu_sec"],
+                               metrics["scheduling_cost"]["wasted_gpu_sec"])
+
+        migrated = fragmented_env()
+        migrated.run("unified_cost_aware")
+        results = migrated.grouped_metrics()
+        group = results["by_task_group"]["gpu"]
+        for key in ("reserved_gpu_ratio", "reserved_cpu_ratio", "effective_gpu_ratio"):
+            self.assertAlmostEqual(group["resource_efficiency"][key], results["resource_efficiency"][key])
+        self.assertEqual(results["by_task_group"]["lp_gpu"]["scheduling_cost"]["migration"]["completed_count"], 1)
+        self.assertEqual(results["by_task_group"]["hp_gpu"]["scheduling_cost"]["migration"]["completed_count"], 0)
+
     def test_youngest_and_min_victims_choose_different_victims(self):
         node = NodeSpec("a", "c", "H20", 8., 16.)
         tasks = [TaskSpec("old", 4., 4., ("H20",), 0., 80., "LP")]

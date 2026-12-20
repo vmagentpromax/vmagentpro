@@ -1,0 +1,20 @@
+{
+  "node_count": 30,
+  "node_types": [
+    {"model": "H20", "weight": 2, "gpu_count": 8, "cpu_cores": 128},
+    {"model": "XPU-D", "weight": 1, "gpu_count": 4, "cpu_cores": 64}
+  ],
+  "seed": 42,
+  "window_seconds": 600,
+  "service_seconds": 60,
+  "gpu_load": "high",
+  "cpu_load": "low",
+  "high_priority_fraction": 0.2,
+  "initial_gpu_occupancy": 0.5,
+  "initial_fragmentation": "high",
+  "initial_service_seconds": 180,
+  "bursts": [
+    {"start_seconds": 60, "duration_seconds": 20, "weight": 0.5},
+    {"start_seconds": 300, "duration_seconds": 15, "weight": 0.5}
+  ]
+}

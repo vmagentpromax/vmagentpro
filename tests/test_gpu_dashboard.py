@@ -57,6 +57,49 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b".layout", self.request("/style.css"))
         self.assertTrue(self.get_json("/api/config")["defaults_available"])
 
+    def test_synthetic_preset_uses_form_overrides_and_exports_unified_metrics(self):
+        catalog = self.get_json("/api/config")
+        self.assertIn("best_fit", catalog["legacy_policies"])
+        self.assertIn("unified_first_fit", catalog["unified_policies"])
+        presets = {item["id"]: item["config"] for item in catalog["synthetic_presets"]}
+        self.assertEqual({"small_30", "medium_150", "large_600", "large_1000", "combined_30"}, presets.keys())
+        config = {**presets["small_30"], "node_count": 3, "window_seconds": 20,
+                  "service_seconds": [5, 10], "initial_service_seconds": [8, 12]}
+        run_id = self.get_json("/api/run", {"synthetic_preset": "small_30", "synthetic_config": config,
+                                            "policy": "unified_first_fit", "record_decisions": True})["run_id"]
+        final = self.wait_finished()
+        self.assertEqual("completed", final["status"])
+        self.assertEqual(3, final["summary"]["node_count"])
+        self.assertEqual([0, 20], final["summary"]["measurement_window_sec"])
+        metrics = self.get_json(f"/api/download/{run_id}/metrics.json")
+        self.assertEqual(final["metrics"], metrics)
+        self.assertEqual(final["summary"]["reserved_gpu_ratio"], metrics["resource_efficiency"]["reserved_gpu_ratio"])
+        self.assertEqual(final["summary"]["completed"], metrics["service_quality"]["completed"])
+        manifest = self.get_json(f"/api/download/{run_id}/run_manifest.json")
+        self.assertEqual("unified_first_fit", manifest["policy"])
+        self.assertEqual(3, manifest["synthetic_config"]["node_count"])
+        self.assertTrue(final["replay_available"])
+        frames = self.get_json(f"/api/replay/timeline?run_id={run_id}")["frames"]
+        frame = next(frame for frame in frames if frame["action"] == "place")
+        path = f"/api/replay?run_id={run_id}&decision_id={frame['id']}"
+        origin = self.get_json(path)
+        decision = origin["decision"]
+        chosen = next(i for i, action in enumerate(decision["candidates"])
+                      if action["kind"] == "place" and i != decision["selected"])
+        branch_id = self.get_json("/api/fork", {"run_id": run_id, "decision_id": frame["id"],
+                                                 "candidate_index": chosen})["run_id"]
+        for _ in range(100):
+            branch = self.get_json(f"/api/branch?run_id={branch_id}")
+            if branch["status"] not in ("starting", "running"):
+                break
+            time.sleep(.02)
+        self.assertEqual("completed", branch["status"], branch.get("error"))
+        self.assertEqual(frame["time_sec"], branch["comparison"]["time_sec"][0])
+        self.assertEqual(len(branch["comparison"]["original"]), len(branch["comparison"]["alternative"]))
+        self.assertEqual(origin["state"]["nodes"], self.get_json(path)["state"]["nodes"])
+        self.assertEqual([5, 10], manifest["synthetic_config"]["service_seconds"])
+        self.assertEqual([8, 12], manifest["synthetic_config"]["initial_service_seconds"])
+
     def test_recorded_unified_run_can_fork_through_http(self):
         nodes = self.get_json("/api/upload", {
             "kind": "nodes", "filename": "mini-nodes.csv",

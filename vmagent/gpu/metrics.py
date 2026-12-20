@@ -34,6 +34,18 @@ START_DEADLINE_SEC = 300.
 NEW_GPU_WORK_SEC = 3600.
 WAIT_REASONS = ("fragmentation", "gpu_capacity_shortage", "cpu_capacity_shortage",
                 "model_unavailable", "direct")
+TASK_GROUPS = ("all", "cpu_only", "gpu", "hp_gpu", "lp_gpu", "large_gpu", "high_cpu_8_gpu")
+
+
+def task_groups(task):
+    groups = ["all", "gpu" if task.gpu > 0 else "cpu_only"]
+    if task.gpu > 0 and task.priority in ("HP", "LP"):
+        groups.append(f"{task.priority.lower()}_gpu")
+    if task.gpu >= 4:
+        groups.append("large_gpu")
+    if task.gpu == 8 and task.cpu >= 184:
+        groups.append("high_cpu_8_gpu")
+    return groups
 
 
 def interval_overlap(start_a, end_a, start_b, end_b):
@@ -267,7 +279,7 @@ class MetricsMixin:
         start, end = self.measure_start, self.measure_end
         window_complete = self.current_time >= end or self.end_reason == "drained"
         observed_seconds = interval_overlap(start, self.current_time, start, end)
-        groups = ("all", "cpu_only", "gpu", "hp_gpu", "lp_gpu", "large_gpu", "high_cpu_8_gpu")
+        groups = TASK_GROUPS
         counts = {group: Counter() for group in groups}
         jcts = {group: [] for group in groups}
         for task in self.tasks:
@@ -280,15 +292,7 @@ class MetricsMixin:
             if not in_arrival_cohort and not finished_in_window:
                 continue
 
-            task_groups = ["all", "gpu" if task.gpu > 0 else "cpu_only"]
-            if task.gpu > 0 and task.priority in ("HP", "LP"):
-                task_groups.append(f"{task.priority.lower()}_gpu")
-            if task.gpu >= 4:
-                task_groups.append("large_gpu")
-            if task.gpu == 8 and task.cpu >= 184:
-                task_groups.append("high_cpu_8_gpu")
-
-            for group in task_groups:
+            for group in task_groups(task):
                 counter = counts[group]
                 if finished_in_window:
                     counter["window_completion_events"] += 1
@@ -574,11 +578,7 @@ class MetricsMixin:
                for task in completed]
         at_cutoff = sum(1 for task in completed
                         if self.records[task.pod_id]["finish_time_sec"] <= window[1])
-        if self._strategy is None:
-            losses = [(pid, gpu, [(ckpt, at)], at) for pid, gpu, ckpt, at in eviction_losses(
-                self.events, {task.pod_id: task.gpu for task in self.tasks}, self.checkpoint_interval)]
-        else:
-            losses = self._eviction_work
+        losses = self._eviction_spans()
         # The last element of each tuple is the instant the eviction happened, which is
         # what places it inside or outside the window. `summary()["preemptions"]` stays
         # the episode total, so a tail drained after the window is visible there and not
@@ -641,11 +641,152 @@ class MetricsMixin:
             self._fixed_offered_load = gpu, cpu, models
         return self._fixed_offered_load
 
+    def _eviction_spans(self):
+        if self._strategy is None:
+            return [(pid, gpu, [(ckpt, at)], at) for pid, gpu, ckpt, at in eviction_losses(
+                self.events, {task.pod_id: task.gpu for task in self.tasks}, self.checkpoint_interval)]
+        return self._eviction_work
+
+    def _task_group_metrics(self, summary, slo_sec):
+        """Attribute task-based measures to a subset, retaining the full cluster denominator."""
+        window = self.measure_start, self.measure_end
+        duration = window[1] - window[0]
+        observed = summary["measurement_denominator_sec"]
+        completion = summary["completion_evaluation"]
+        horizon = window[1] if self.end_reason == "drained" else min(window[1], self.current_time)
+        segments = run_segments(self.events)
+        migrations = run_segments(self.events, start_kind="migration_start", end_kinds=("migration_complete",))
+        migration_copies = int(self.reserve_destination) + int(self.release_source_when == "end")
+        loss_in_window, evictions_in_window, lossy_evictions_in_window = Counter(), Counter(), Counter()
+        for pid, gpu, spans, at in self._eviction_spans():
+            loss_in_window[pid] += gpu * sum(interval_overlap(start, end, *window) for start, end in spans)
+            if window[0] <= at < window[1]:
+                evictions_in_window[pid] += 1
+                lossy_evictions_in_window[pid] += sum(end - start for start, end in spans) > EPS
+        grouped = {group: [] for group in TASK_GROUPS if group != "all"}
+        for task in self.tasks:
+            for group in task_groups(task)[1:]:
+                grouped[group].append(task)
+
+        def ratio(numerator, denominator):
+            return numerator / denominator if denominator else None
+
+        def completion_rate(tasks):
+            arrived = [task for task in tasks if self.records[task.pod_id]["status"] != "not_arrived"]
+            if not completion["measurement_window_complete"] or not arrived:
+                return None
+            completed = sum(self.records[task.pod_id]["finish_time_sec"] is not None
+                            and self.records[task.pod_id]["finish_time_sec"] <= window[1] for task in arrived)
+            return completed / len(arrived)
+
+        result = {}
+        for group, tasks in grouped.items():
+            offered_gpu = offered_cpu = reserved_gpu = reserved_cpu = effective_gpu = 0.
+            gpu_pause = migrated_gpu = wasted_gpu = preemption_window_loss = 0.
+            window_gpu_pause = window_migrated_gpu = 0.
+            counts, costs = Counter(), Counter()
+            waits = []
+            fragment_blocked = 0
+            for task in tasks:
+                pid = task.pod_id
+                record = self.records[pid]
+                counts[record["status"]] += 1
+                offered = interval_overlap(task.submit_time, task.submit_time + task.service_time, *window)
+                offered_gpu += task.gpu * offered
+                offered_cpu += task.cpu * offered
+                occupied = sum(interval_overlap(start, end, *window) for start, end, _ in segments.get(pid, ()))
+                moves = migrations.get(pid, ())
+                paused = sum(interval_overlap(start, end, *window) for start, end, _ in moves)
+                held = occupied + (migration_copies - 1) * paused
+                reserved_gpu += task.gpu * held
+                reserved_cpu += task.cpu * held
+                effective_gpu += task.gpu * max(0., occupied - paused)
+                fragment_blocked += self.first_block_class.get(pid) == "fragmentation"
+                if record["wait_sec"] is not None:
+                    waits.append(record["wait_sec"])
+                costs["preemptions"] += record["preemption_count"]
+                costs["preemptions_with_loss"] += record["costly_preemptions"]
+                costs["completed_migrations"] += sum(kind == "migration_complete" for _, _, kind in moves)
+                costs["window_preemptions"] += evictions_in_window[pid]
+                costs["window_preemptions_with_loss"] += lossy_evictions_in_window[pid]
+                costs["window_completed_migrations"] += sum(kind == "migration_complete" and window[0] <= end < window[1]
+                                                             for _, end, kind in moves)
+                migrated_gpu += task.gpu * len(moves)
+                window_migrated_gpu += task.gpu * sum(window[0] <= start < window[1] for start, _, _ in moves)
+                gpu_pause += task.gpu * sum(end - start for start, end, _ in moves)
+                window_gpu_pause += task.gpu * paused
+                wasted_gpu += task.gpu * record["wasted_sec"]
+                preemption_window_loss += loss_in_window[pid]
+
+            formal = [task for task in tasks if task.pod_id not in self.initial_placement
+                      and window[0] <= task.submit_time < window[1]]
+            hp = [task for task in formal if task.gpu > 0 and task.priority == "HP"]
+            lp = [task for task in formal if task.gpu > 0 and task.priority == "LP"]
+            hp_waits = sorted(segments[task.pod_id][0][0] - task.submit_time for task in hp
+                              if task.pod_id in segments)
+            mature = [task for task in hp if task.submit_time + slo_sec <= horizon]
+            timely = sum(task.pod_id in segments and segments[task.pod_id][0][0] - task.submit_time <= slo_sec
+                         for task in mature)
+            lp_jcts = [self.records[task.pod_id]["finish_time_sec"] - task.submit_time for task in lp
+                       if self.records[task.pod_id]["status"] == "completed"]
+            gpu_arrivals = [task for task in formal if task.gpu > 0
+                            and self.records[task.pod_id]["status"] != "not_arrived"]
+            gpu_timely = sum(task.gpu for task in gpu_arrivals if
+                             self.defrag_first_starts.get(task.pod_id, math.inf) <= task.submit_time + START_DEADLINE_SEC + EPS)
+            waits.sort()
+            result[group] = {
+                "resource_efficiency": {
+                    "offered_gpu_ratio": ratio(offered_gpu, self.total_gpu * duration),
+                    "offered_cpu_ratio": ratio(offered_cpu, self.total_cpu * duration),
+                    "reserved_gpu_ratio": ratio(reserved_gpu, self.total_gpu * observed),
+                    "reserved_cpu_ratio": ratio(reserved_cpu, self.total_cpu * observed),
+                    "effective_gpu_ratio": ratio(effective_gpu, self.total_gpu * observed),
+                    "fragmentation_blocked_tasks": fragment_blocked,
+                },
+                "service_quality": {
+                    "task_count": len(tasks), "completed": counts["completed"], "rejected": counts["rejected"],
+                    "unfinished": len(tasks) - counts["completed"] - counts["rejected"],
+                    "completion_rates": {
+                        "all": completion["by_cohort"][group]["window_end_completion_rate"],
+                        "hp_gpu": completion_rate(hp), "lp_gpu": completion_rate(lp),
+                    },
+                    "mean_wait_sec_started": ratio(sum(waits), len(waits)),
+                    "p95_wait_sec_started": percentile_nearest_rank(waits, .95) if waits else None,
+                    "hp_gpu_response_p95_sec": percentile_nearest_rank(hp_waits, .95) if hp_waits else None,
+                    "hp_gpu_start_rate_within_slo": ratio(timely, len(mature)),
+                    "hp_gpu_slo_cohort": len(mature) if hp else None, "slo_sec": slo_sec,
+                    "gpu_start_within_300_sec": {"a_gpu_300": ratio(gpu_timely, sum(task.gpu for task in gpu_arrivals))},
+                    "lp_gpu_mean_jct_sec": ratio(sum(lp_jcts), len(lp_jcts)),
+                },
+                "scheduling_cost": {
+                    "preemptions": costs["preemptions"], "preemptions_with_loss": costs["preemptions_with_loss"],
+                    "preemption_loss_gpu_sec_window": preemption_window_loss, "wasted_gpu_sec": wasted_gpu,
+                    "migration": {"completed_count": costs["completed_migrations"], "gpu_units_moved": migrated_gpu,
+                                  "gpu_pause_accrued_sec": gpu_pause},
+                    "window": {
+                        "preemptions": costs["window_preemptions"],
+                        "preemptions_with_loss": costs["window_preemptions_with_loss"],
+                        "wasted_gpu_sec": preemption_window_loss,
+                        "migration": {"completed_count": costs["window_completed_migrations"],
+                                      "gpu_units_moved": window_migrated_gpu,
+                                      "gpu_pause_accrued_sec": window_gpu_pause},
+                    },
+                },
+            }
+        return result
+
     def grouped_metrics(self, summary=None):
         """Versioned, shared output for all strategies, including legacy runs."""
         with self.lock:
             summary = self.summary() if summary is None else summary
             main = self.main_metrics()
+            groups = self._task_group_metrics(summary, main["slo_sec"])
+            # CPU-only and GPU tasks partition every task, including the opening placement.
+            window_migration = {
+                key: sum(groups[group]["scheduling_cost"]["window"]["migration"][key]
+                         for group in ("cpu_only", "gpu"))
+                for key in ("completed_count", "gpu_units_moved", "gpu_pause_accrued_sec")
+            }
             return {
                 "schema_version": 1,
                 "measurement_window_sec": summary["measurement_window_sec"],
@@ -665,7 +806,14 @@ class MetricsMixin:
                     **{key: summary[key] for key in ("preemptions", "preemptions_with_loss",
                                                      "wasted_gpu_sec", "migration")},
                     "preemption_loss_gpu_sec_window": main["preemption_loss_gpu_sec_window"],
+                    "window": {
+                        "preemptions": main["evictions"],
+                        "preemptions_with_loss": main["lossy_evictions"],
+                        "wasted_gpu_sec": main["preemption_loss_gpu_sec_window"],
+                        "migration": window_migration,
+                    },
                 },
+                "by_task_group": groups,
             }
 
     def summary(self):

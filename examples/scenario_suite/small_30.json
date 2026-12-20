@@ -1,0 +1,12 @@
+{
+  "node_count": 30,
+  "node_types": [
+    {"model": "H20", "weight": 2, "gpu_count": 8, "cpu_cores": 128},
+    {"model": "XPU-D", "weight": 1, "gpu_count": 4, "cpu_cores": 64}
+  ],
+  "gpu_load": "low",
+  "cpu_load": "low",
+  "high_priority_fraction": 0.15,
+  "initial_gpu_occupancy": 0.25,
+  "initial_fragmentation": "low"
+}

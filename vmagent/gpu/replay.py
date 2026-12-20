@@ -1,6 +1,8 @@
 """Rebuild fast-clock state from an input manifest and recorded choices."""
 import argparse
+import csv
 import hashlib
+from itertools import islice, zip_longest
 import json
 from pathlib import Path
 
@@ -71,12 +73,62 @@ def restore(folder, *, decision_id=None, time_sec=None, record_decisions=False):
 
 
 def checkpoint_data(folder, *, decision_id=None, time_sec=None):
-    env, _, row = restore(folder, decision_id=decision_id, time_sec=time_sec)
+    env, manifest, row = restore(folder, decision_id=decision_id, time_sec=time_sec)
+    task = env.by_id.get(row["pod_id"]) if row else None
     return {
         "schema_version": 1, "run_folder": str(Path(folder).resolve()),
         "position": {"decision_id": decision_id} if decision_id is not None else {"time_sec": time_sec},
+        "policy": manifest["policy"],
         "decision": row, "state": env.snapshot(),
+        "request": {"gpu": task.gpu, "cpu": task.cpu, "allowed_gpu_types": task.allowed_gpu_types} if task else None,
     }
+
+
+def decision_rows(folder):
+    with (Path(folder)/"decisions.jsonl").open(encoding="utf-8") as handle:
+        for line in handle:
+            yield json.loads(line)
+
+
+def timeline(folder):
+    frames = [{"id": row["decision_id"], "time_sec": row["time_sec"], "pod_id": row["pod_id"],
+               "reason": row["reason"], "action": row["candidates"][row["selected"]]["kind"]}
+              for row in decision_rows(folder)]
+    return {"schema_version": 1, "frames": frames}
+
+
+def _sample_usage(folder, ticks):
+    """Sample the last recorded state at or before each shared simulated time."""
+    samples = []
+    with (folder/"events.csv").open(encoding="utf-8-sig", newline="") as handle:
+        events = csv.DictReader(handle)
+        current, upcoming = None, next(events, None)
+        for tick in ticks:
+            while upcoming is not None and float(upcoming["time_sec"]) <= tick:
+                current, upcoming = upcoming, next(events, None)
+            samples.append({key: float(current[key]) for key in
+                            ("gpu_reserved", "cpu_reserved_cores", "waiting", "completed")})
+    return samples
+
+
+def compare_branches(original, alternative, decision_id):
+    original, alternative = Path(original), Path(alternative)
+    start = next(row["time_sec"] for row in decision_rows(original) if row["decision_id"] == decision_id)
+    summaries = [json.loads((folder/"summary.json").read_text(encoding="utf-8"))
+                 for folder in (original, alternative)]
+    end = max(summary["sim_time_sec"] for summary in summaries)
+    ticks = [start + (end-start)*i/100 for i in range(100)] + [end] if end > start else [start]
+    with (original/"events.csv").open(encoding="utf-8-sig", newline="") as left, \
+            (alternative/"events.csv").open(encoding="utf-8-sig", newline="") as right:
+        traces = [csv.DictReader(handle) for handle in (left, right)]
+        after = [(row for row in trace if float(row["time_sec"]) >= start) for trace in traces]
+        first_difference = next(((a, b) for a, b in zip_longest(*after) if a != b), (None, None))
+        events = [[{key: row[key] for key in ("time_sec", "event", "pod_id")}
+                   for row in (first, *islice(rest, 5)) if row is not None]
+                  for first, rest in zip(first_difference, after)]
+    return {"time_sec": ticks, "original": _sample_usage(original, ticks),
+            "alternative": _sample_usage(alternative, ticks), "original_summary": summaries[0],
+            "original_events": events[0], "alternative_events": events[1]}
 
 
 def resume(folder, output, *, decision_id=None, time_sec=None, candidate=None):

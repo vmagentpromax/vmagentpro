@@ -9,9 +9,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from tools.generate_scenario import FILES as SCENE_FILES, generate, read_config, validate
+
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, load_nodes, load_workload
 from .policies import BUILTIN_POLICIES, LEGACY_POLICIES
-from .replay import checkpoint_data, fork, input_fingerprints
+from .replay import checkpoint_data, compare_branches, fork, input_fingerprints, timeline
 from .run import make_environment
 from .scenarios import DEFAULT_SCENE_ID, scenarios
 from .spotgpu import DEFAULTS as SPOTGPU_DEFAULTS
@@ -21,6 +23,19 @@ RESULT_FILES = {"summary.json", "metrics.json", "tasks.csv", "events.csv", "reso
                 "nodes_final.csv", "run_manifest.json"}
 
 BUILTIN_DATASETS = scenarios()
+SYNTHETIC_PRESETS = {
+    "small_30": ("小型 · 30 台", "unified_first_fit"),
+    "medium_150": ("中型 · 150 台", "unified_first_fit"),
+    "large_600": ("大型 · 600 台", "unified_first_fit"),
+    "large_1000": ("大型 · 1000 台", "unified_first_fit"),
+    "combined_30": ("综合 · 30 台 · 碎片、抢占、双高压", "unified_cost_aware"),
+}
+
+
+def synthetic_catalog():
+    directory = ROOT / "examples/scenario_suite"
+    return [{"id": key, "label": label, "policy": policy, "config": validate(read_config(directory / (key + ".json")))}
+            for key, (label, policy) in SYNTHETIC_PRESETS.items() if (directory / (key + ".json")).is_file()]
 
 
 def dataset_catalog():
@@ -85,28 +100,51 @@ class DashboardState:
                 "nodes_filename": handles["nodes"]["filename"], "node_count": handles["nodes"]["record_count"],
                 "tasks_filename": handles["tasks"]["filename"], "task_count": handles["tasks"]["record_count"]}
 
+    def _file_inputs(self, config):
+        paths, scene_ids = {}, []
+        for kind, default in [("nodes", DEFAULT_NODES), ("tasks", DEFAULT_TASKS)]:
+            token = config.get(kind+"_upload_id")
+            upload = self.uploads.get(token) if token else None
+            if token and (upload is None or upload["kind"] != kind):
+                raise ValueError("Invalid upload ID for " + kind)
+            paths[kind] = upload["path"] if upload else default
+            scene_ids.append(upload["scene_id"] if upload else None)
+        default_inputs = not (config.get("nodes_upload_id") or config.get("tasks_upload_id"))
+        scene_id = DEFAULT_SCENE_ID if default_inputs else (scene_ids[0] if scene_ids[0] == scene_ids[1] else None)
+        return paths, scene_id, BUILTIN_DATASETS.get(scene_id, {})
+
+    @staticmethod
+    def _validate_policy(policy, record):
+        if not isinstance(policy, str) or policy not in (*LEGACY_POLICIES, *BUILTIN_POLICIES):
+            raise ValueError("Unknown scheduling policy")
+        if not isinstance(record, bool) or (record and policy in LEGACY_POLICIES):
+            raise ValueError("record_decisions requires a unified policy and a boolean flag")
+
     def launch(self, config):
         with self.lock:
             if self.current_id and self.runs[self.current_id]["status"] in ("starting", "running", "stopping"):
                 raise ValueError("An experiment is already running; stop it or wait for completion")
-            paths, scene_ids = {}, []
-            for kind, default in [("nodes", DEFAULT_NODES), ("tasks", DEFAULT_TASKS)]:
-                token = config.get(kind+"_upload_id")
-                upload = self.uploads.get(token) if token else None
-                if token and (upload is None or upload["kind"] != kind):
-                    raise ValueError("Invalid upload ID for " + kind)
-                paths[kind] = upload["path"] if upload else default
-                scene_ids.append(upload["scene_id"] if upload else None)
-            default_inputs = not (config.get("nodes_upload_id") or config.get("tasks_upload_id"))
-            scene_id = DEFAULT_SCENE_ID if default_inputs else (scene_ids[0] if scene_ids[0] == scene_ids[1] else None)
-            scene = BUILTIN_DATASETS.get(scene_id, {})
+            run_id = uuid.uuid4().hex
+            folder = self.output_root/"runs"/run_id
+            if "synthetic_config" in config:
+                scene_id = config.get("synthetic_preset")
+                if scene_id not in SYNTHETIC_PRESETS:
+                    raise ValueError("Unknown synthetic preset")
+                if config.get("nodes_upload_id") or config.get("tasks_upload_id"):
+                    raise ValueError("Use generated inputs or uploaded files for one experiment")
+                policy = config.get("policy", SYNTHETIC_PRESETS[scene_id][1])
+                self._validate_policy(policy, config.get("record_decisions", False))
+                inputs = folder/"inputs"
+                generated = generate(config["synthetic_config"], inputs)
+                paths = {key: inputs/name for key, name in SCENE_FILES.items()}
+                scene = {**paths, "run": {**generated["run"], "policy": policy}}
+            else:
+                generated = None
+                paths, scene_id, scene = self._file_inputs(config)
             preset = scene.get("run", {})
             policy = config.get("policy", preset.get("policy", "first_fit"))
-            if not isinstance(policy, str) or policy not in (*LEGACY_POLICIES, *BUILTIN_POLICIES):
-                raise ValueError("Unknown scheduling policy")
             record = config.get("record_decisions", False)
-            if not isinstance(record, bool) or (record and policy in LEGACY_POLICIES):
-                raise ValueError("record_decisions requires a unified policy and a boolean flag")
+            self._validate_policy(policy, record)
             options = {key: config.get(key, preset.get(key, default)) for key, default in
                        [("clock", "realtime"), ("speed", 1.), ("queue_policy", "backfill"),
                         ("max_sim_time", 600.), ("cpu_background_fraction", 0.),
@@ -130,11 +168,11 @@ class DashboardState:
                 options["measurement_window"] = [start, start + float(duration)]
             placement = scene.get("initial_placement")
             env, metadata = make_environment(paths["nodes"], paths["tasks"], initial_placement=placement, **options)
-            run_id = uuid.uuid4().hex
-            folder = self.output_root/"runs"/run_id
             manifest = {"scene_id": scene_id, "initial_placement": str(placement) if placement else None,
                         "nodes": str(paths["nodes"].resolve()), "tasks": str(paths["tasks"].resolve()),
                         "policy": policy, "options": options, "workload_metadata": metadata}
+            if generated is not None:
+                manifest["synthetic_config"] = generated["config"]
             if record:
                 manifest["replay_inputs"] = input_fingerprints(manifest)
             run = {"status": "starting", "env": env, "output": folder, "error": None, "manifest": manifest}
@@ -165,9 +203,10 @@ class DashboardState:
                       "output_folder": str(run["output"].resolve())}
             if run["env"].initialized:
                 result.update(run["env"].snapshot())
-            if run["status"] == "completed" and (run["output"]/"metrics.json").is_file():
+            if run["status"] in ("completed", "cancelled") and (run["output"]/"metrics.json").is_file():
                 result["metrics"] = json.loads((run["output"]/"metrics.json").read_text(encoding="utf-8"))
-                result["replay_available"] = (run["output"]/"decisions.jsonl").is_file()
+                result["replay_available"] = (run["status"] == "completed"
+                                              and (run["output"]/"decisions.jsonl").is_file())
             return result
 
     def replay_folder(self, run_id):
@@ -194,6 +233,7 @@ class DashboardState:
             row["status"] = "running"
             try:
                 fork(base, decision, candidate, folder)
+                row["comparison"] = compare_branches(base, folder, decision)
                 row["status"] = "completed"
             except (ValueError, RuntimeError, OSError) as exc:
                 row["error"] = str(exc)
@@ -210,6 +250,7 @@ class DashboardState:
             result = {key: run[key] for key in ("status", "error", "source_run_id")}
             ready, folder = run["status"] == "completed", run["output"]
         if ready:
+            result["comparison"] = run["comparison"]
             for filename in ("summary", "metrics"):
                 result[filename] = json.loads((folder/(filename+".json")).read_text(encoding="utf-8"))
         return result
@@ -246,18 +287,22 @@ def handler_class(state):
                 self.send_json({"default_nodes": str(DEFAULT_NODES), "default_tasks": str(DEFAULT_TASKS),
                                 "defaults_available": DEFAULT_NODES.is_file() and DEFAULT_TASKS.is_file(),
                                 "default_scene_id": DEFAULT_SCENE_ID, "builtin_datasets": dataset_catalog(),
-                                "legacy_policies": LEGACY_POLICIES, "unified_policies": tuple(BUILTIN_POLICIES)})
+                                "legacy_policies": LEGACY_POLICIES, "unified_policies": tuple(BUILTIN_POLICIES),
+                                "synthetic_presets": synthetic_catalog()})
             elif path == "/api/state":
                 self.send_json(state.snapshot())
-            elif path in ("/api/replay", "/api/branch"):
+            elif path in ("/api/replay", "/api/replay/timeline", "/api/branch"):
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 try:
                     run_id = query["run_id"]
                     if path == "/api/branch":
                         return self.send_json(state.branch_status(run_id))
+                    folder = state.replay_folder(run_id)
+                    if path == "/api/replay/timeline":
+                        return self.send_json(timeline(folder))
                     decision = int(query["decision_id"]) if "decision_id" in query else None
                     at = float(query["time_sec"]) if "time_sec" in query else None
-                    self.send_json(checkpoint_data(state.replay_folder(run_id),
+                    self.send_json(checkpoint_data(folder,
                                                    decision_id=decision, time_sec=at))
                 except (ValueError, KeyError, OSError) as exc:
                     self.send_json({"error": str(exc)}, 400)
@@ -270,7 +315,7 @@ def handler_class(state):
                 if run["status"] in ("starting", "running", "stopping") or not file.is_file():
                     return self.send_json({"error": "Outputs become available after the run stops"}, 409)
                 self.send_bytes(file.read_bytes(), "application/octet-stream", filename=file.name)
-            elif path in ("/", "/app.js", "/style.css"):
+            elif path in ("/", "/app.js", "/replay.js", "/style.css"):
                 file = STATIC/("index.html" if path == "/" else path.lstrip("/"))
                 content_type = mimetypes.guess_type(file.name)[0] or "text/plain"
                 self.send_bytes(file.read_bytes(), content_type+"; charset=utf-8")
@@ -308,7 +353,7 @@ def handler_class(state):
                     self.send_json({"ok": True})
                 else:
                     self.send_json({"error": "Not found"}, 404)
-            except (ValueError, TypeError, KeyError, OSError) as exc:
+            except (ValueError, TypeError, KeyError, OSError, OverflowError) as exc:
                 self.send_json({"error": str(exc)}, 400)
     return Handler
 
