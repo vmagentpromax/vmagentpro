@@ -3,17 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>VMAgent · GPU / CPU 调度实验台</title>
+  <title>VMAgent</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">
-    <div class="brand-mark" aria-hidden="true">V</div>
-    <div class="brand-copy">
-      <strong>VMAgent</strong>
-      <span>GPU / CPU 调度实验台</span>
-    </div>
+  <div class="brand-logo">
+    <img src="/vmagent-logo.svg" alt="VMAgent" width="1649" height="321">
   </div>
   <div class="topbar-meta">
     <span id="status" class="status neutral">尚未运行</span>
@@ -165,6 +161,7 @@
     <nav class="view-switch" aria-label="实验视图">
       <button id="show-run" class="btn ghost selected" type="button" aria-pressed="true">运行与指标</button>
       <button id="show-replay" class="btn ghost" type="button" aria-pressed="false">回放与对比</button>
+      <button id="show-comparison" class="btn ghost" type="button" aria-pressed="false" hidden>整轮对比</button>
     </nav>
     <div id="run-view" class="run-view">
     <section class="hero card">
@@ -241,6 +238,37 @@
         </div>
         <p id="replay-status" class="hint" role="status"></p>
       </div>
+      <section class="card section resource-history" aria-labelledby="resource-title">
+        <h2 id="resource-title">GPU／CPU 占用走势</h2>
+        <p id="resource-empty" class="hint">开始实验后即可查看占用走势。</p>
+        <div id="resource-content" hidden>
+          <div class="resource-history-legend" role="group" aria-label="当前帧的资源占用">
+            <span class="resource-gpu">GPU <strong id="resource-gpu-latest"></strong></span>
+            <span class="resource-cpu">CPU <strong id="resource-cpu-latest"></strong></span>
+          </div>
+          <div class="resource-history-plot">
+            <svg id="resource-history-chart" viewBox="0 0 640 220" role="img" aria-label="GPU 和 CPU 占用率随模拟时间变化"></svg>
+            <div id="resource-history-tooltip" class="resource-history-tooltip" role="tooltip" hidden>
+              <strong id="resource-tooltip-time"></strong>
+              <span class="resource-gpu" id="resource-tooltip-gpu"></span>
+              <span class="resource-cpu" id="resource-tooltip-cpu"></span>
+            </div>
+          </div>
+          <div id="resource-history-controls" hidden>
+            <div class="replay-actions">
+              <button id="resource-prev" class="btn ghost" type="button">上一事件</button>
+              <button id="resource-play" class="btn primary" type="button" aria-pressed="false">播放走势</button>
+              <button id="resource-next" class="btn ghost" type="button">下一事件</button>
+            </div>
+            <label class="field">事件进度 <input id="resource-slider" type="range" min="0" value="0"></label>
+          </div>
+          <div class="resource-history-position">
+            <span id="resource-history-position"></span>
+            <button id="resource-history-mode" class="btn ghost" type="button" hidden>查看完整走势</button>
+          </div>
+          <p id="resource-history-note" class="hint" hidden></p>
+        </div>
+      </section>
       <section id="replay-state" class="card section" hidden>
         <div class="section-title">
           <h2>决策前的服务器资源</h2>
@@ -263,6 +291,26 @@
             <tbody id="replay-nodes"></tbody>
           </table>
         </div>
+      </section>
+      <section id="replay-demand" class="card section" aria-labelledby="replay-demand-title" hidden>
+        <div class="section-title">
+          <h2 id="replay-demand-title">当前任务请求量</h2>
+          <span id="replay-demand-task" class="pill neutral" hidden></span>
+        </div>
+        <p id="replay-demand-empty" class="hint" hidden>本步没有对应的任务请求。</p>
+        <div id="replay-demand-chart" class="replay-demand-chart" hidden>
+          <div class="replay-demand-resource resource-gpu">
+            <div><span>GPU 请求</span><strong id="replay-demand-gpu-value"></strong></div>
+            <div class="replay-demand-track" aria-hidden="true"><i id="replay-demand-gpu-bar"></i></div>
+            <div class="replay-demand-scale"><span>0</span><span id="replay-demand-gpu-max"></span></div>
+          </div>
+          <div class="replay-demand-resource resource-cpu">
+            <div><span>CPU 请求</span><strong id="replay-demand-cpu-value"></strong></div>
+            <div class="replay-demand-track" aria-hidden="true"><i id="replay-demand-cpu-bar"></i></div>
+            <div class="replay-demand-scale"><span>0</span><span id="replay-demand-cpu-max"></span></div>
+          </div>
+        </div>
+
       </section>
       <section id="replay-decision" class="card section" hidden>
         <div class="section-title"><h2>候选动作</h2><span id="replay-request" class="pill neutral"></span></div>
@@ -314,9 +362,69 @@
         </div>
       </section>
     </section>
+    <section id="comparison-view" class="run-view" hidden>
+      <section class="card section" aria-labelledby="comparison-title">
+        <div class="section-title">
+          <h2 id="comparison-title">整轮对比</h2>
+          <button id="comparison-refresh" class="btn ghost" type="button">刷新记录</button>
+        </div>
+        <div class="comparison-pickers">
+          <label class="field">场景<select id="comparison-scene" disabled></select></label>
+          <label class="field">运行 A<select id="comparison-left" disabled></select></label>
+          <label class="field">运行 B<select id="comparison-right" disabled></select></label>
+          <button id="comparison-load" class="btn primary" type="button" disabled>载入对比</button>
+        </div>
+        <p id="comparison-status" class="hint" role="status"></p>
+      </section>
+
+      <div id="comparison-results" class="run-view" hidden>
+        <section class="card section" aria-labelledby="comparison-playback-title">
+          <div class="section-title">
+            <h2 id="comparison-playback-title">同步回放</h2>
+            <span id="comparison-time" class="clock"></span>
+          </div>
+          <div class="comparison-playback">
+            <button id="comparison-prev" class="btn ghost" type="button">上一帧</button>
+            <button id="comparison-play" class="btn primary" type="button" aria-pressed="false">播放</button>
+            <button id="comparison-next" class="btn ghost" type="button">下一帧</button>
+          </div>
+          <label class="field">模拟时间轴<input id="comparison-slider" type="range" min="0" value="0"></label>
+          <p id="comparison-frame-info" class="hint"></p>
+          <div id="comparison-current" class="comparison-metric-cards"></div>
+        </section>
+
+        <section class="card section" aria-labelledby="comparison-curves-title">
+          <h2 id="comparison-curves-title">集群占用曲线</h2>
+          <div class="comparison-curves">
+            <figure><figcaption>GPU 占用率</figcaption><svg id="comparison-gpu" viewBox="0 0 640 220" role="img" aria-label="两轮运行的 GPU 占用率曲线"></svg></figure>
+            <figure><figcaption>CPU 占用率（含背景预留）</figcaption><svg id="comparison-cpu" viewBox="0 0 640 220" role="img" aria-label="两轮运行的 CPU 占用率曲线"></svg></figure>
+          </div>
+        </section>
+
+        <details id="comparison-nodes" class="card section detail-panel">
+          <summary>逐服务器资源对比</summary>
+          <p id="comparison-node-status" class="hint" role="status"></p>
+          <div id="comparison-node-content" hidden>
+            <label class="field comparison-node-filter">GPU 机型 <select id="comparison-node-model"><option value="">全部</option></select></label>
+            <div class="table-wrap comparison-node-table">
+              <table aria-label="同一模拟时间两轮运行的服务器资源占用">
+                <thead><tr><th scope="col">服务器</th><th scope="col">A · GPU</th><th scope="col">A · CPU</th><th scope="col">B · GPU</th><th scope="col">B · CPU</th></tr></thead>
+                <tbody id="comparison-node-rows"></tbody>
+              </table>
+            </div>
+            <div class="server-chart-pages">
+              <button id="comparison-node-prev" class="btn ghost" type="button">上一页</button>
+              <span id="comparison-node-count"></span>
+              <button id="comparison-node-next" class="btn ghost" type="button">下一页</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
   </main>
 </div>
 <script src="/app.js"></script>
 <script src="/replay.js"></script>
+<script src="/comparison.js"></script>
 </body>
 </html>

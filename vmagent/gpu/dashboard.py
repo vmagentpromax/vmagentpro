@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from tools.generate_scenario import FILES as SCENE_FILES, generate, read_config, validate
 
+from .comparison import compare_runs, run_catalog
 from .environment import DEFAULT_NODES, DEFAULT_TASKS, ROOT, load_nodes, load_workload
 from .policies import BUILTIN_POLICIES, LEGACY_POLICIES
 from .replay import checkpoint_data, compare_branches, fork, input_fingerprints, timeline
@@ -31,6 +32,8 @@ SYNTHETIC_PRESETS = {
     "large_1000": ("大型 · 1000 台", "unified_first_fit"),
     "combined_30": ("综合 · 30 台 · 碎片、抢占、双高压", "unified_cost_aware"),
 }
+COMPARISON_SCENE_LABELS = {**{key: entry["label"] for key, entry in BUILTIN_DATASETS.items()},
+                           **{key: label for key, (label, _) in SYNTHETIC_PRESETS.items()}}
 
 
 def synthetic_catalog():
@@ -174,8 +177,10 @@ class DashboardState:
                         "policy": policy, "options": options, "workload_metadata": metadata}
             if generated is not None:
                 manifest["synthetic_config"] = generated["config"]
+            fingerprints = input_fingerprints(manifest)
+            manifest["comparison_inputs"] = fingerprints
             if record:
-                manifest["replay_inputs"] = input_fingerprints(manifest)
+                manifest["replay_inputs"] = fingerprints
             run = {"status": "starting", "env": env, "output": folder, "error": None, "manifest": manifest}
             self.runs[run_id], self.current_id = run, run_id
 
@@ -296,6 +301,16 @@ def handler_class(state):
                                 "synthetic_presets": synthetic_catalog()})
             elif path == "/api/state":
                 self.send_json(state.snapshot())
+            elif path == "/api/comparison/runs":
+                self.send_json(run_catalog(state.output_root, COMPARISON_SCENE_LABELS))
+            elif path in ("/api/comparison", "/api/comparison/nodes"):
+                query = parse_qs(url.query)
+                try:
+                    self.send_json(compare_runs(state.output_root, COMPARISON_SCENE_LABELS,
+                                                query["left"][0], query["right"][0],
+                                                nodes=path == "/api/comparison/nodes"))
+                except (ValueError, RuntimeError, KeyError, IndexError, TypeError, OSError) as exc:
+                    self.send_json({"error": str(exc)}, 400)
             elif path in ("/api/replay", "/api/replay/timeline", "/api/branch"):
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 try:
@@ -336,7 +351,7 @@ def handler_class(state):
                 if run["status"] in ("starting", "running", "stopping") or not file.is_file():
                     return self.send_json({"error": "Outputs become available after the run stops"}, 409)
                 self.send_bytes(file.read_bytes(), "application/octet-stream", filename=file.name)
-            elif path in ("/", "/app.js", "/replay.js", "/style.css"):
+            elif path in ("/", "/app.js", "/replay.js", "/comparison.js", "/style.css", "/vmagent-logo.svg"):
                 file = STATIC/("index.html" if path == "/" else path.lstrip("/"))
                 content_type = mimetypes.guess_type(file.name)[0] or "text/plain"
                 self.send_bytes(file.read_bytes(), content_type+"; charset=utf-8")

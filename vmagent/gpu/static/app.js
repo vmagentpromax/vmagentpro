@@ -355,29 +355,33 @@ $("stop").onclick = async () => {
 };
 
 
-function chart(id, history, series, yMax, yLabel, currentTime, xLabel = "模拟时间（秒）", showCursor = false) {
+function chart(id, history, series, yMax, yLabel, currentTime, xLabel = "模拟时间（秒）", showCursor = false, historyStart = null, drawnUntil = null) {
   const width = 640, height = 220, left = 54, right = 18, top = 18, bottom = 38;
-  const xMax = Math.max(1, currentTime || 0, ...history.map(r => r.time_sec));
-  const x = t => left + (width - left - right) * t / xMax;
+  const xMin = historyStart ?? 0;
+  const xMax = Math.max(xMin + 1, currentTime || 0, history.at(-1)?.time_sec ?? 0);
+  const x = t => left + (width - left - right) * (t - xMin) / (xMax - xMin);
   const y = v => height - bottom - (height - top - bottom) * Math.min(v, yMax) / yMax;
+  const plotEnd = x(drawnUntil ?? xMax);
   let content = "";
   for (let i = 0; i <= 4; i++) {
     const value = yMax * i / 4;
     const yy = y(value);
     content += `<line x1="${left}" y1="${yy}" x2="${width - right}" y2="${yy}" stroke="#e2e8f0" stroke-dasharray="4 5"/>`;
     content += `<text x="${left - 10}" y="${yy + 4}" text-anchor="end">${fmt(value, value < 10 ? 1 : 0)}</text>`;
-    const tick = xMax * i / 4;
+    const tick = xMin + (xMax - xMin) * i / 4;
     content += `<text x="${x(tick)}" y="${height - bottom + 20}" text-anchor="middle">${fmt(tick, tick < 10 ? 2 : 1)}</text>`;
   }
   content += `<text x="${left}" y="12">${esc(yLabel)}</text>`;
   content += `<text x="${width / 2}" y="${height - 4}" text-anchor="middle">${esc(xLabel)}</text>`;
   for (const item of series) {
     if (!history.length) continue;
-    let d = `M ${x(0)} ${y(0)}`;
+    const startValue = historyStart === null ? 0 : item.value(history[0]);
+    let d = `M ${x(xMin)} ${y(startValue)}`;
     for (const row of history) d += ` H ${x(row.time_sec)} V ${y(item.value(row))}`;
-    d += ` H ${x(xMax)}`;
-    if (item.fill) content += `<path d="${d} L ${x(xMax)} ${y(0)} L ${x(0)} ${y(0)} Z" fill="${item.color}" opacity=".07"/>`;
-    content += `<path d="${d}" fill="none" stroke="${item.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`;
+    d += ` H ${plotEnd}`;
+    if (item.fill) content += `<path d="${d} L ${plotEnd} ${y(0)} L ${x(xMin)} ${y(0)} Z" fill="${item.color}" opacity=".07"/>`;
+    const dash = item.dash ? ` stroke-dasharray="${item.dash}"` : "";
+    content += `<path d="${d}" fill="none" stroke="${item.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"${dash}/>`;
     const last = item.value(history[history.length - 1]);
     content += `<circle cx="${x(history[history.length - 1].time_sec)}" cy="${y(last)}" r="3.2" fill="${item.color}"/>`;
   }
@@ -400,7 +404,11 @@ function chart(id, history, series, yMax, yLabel, currentTime, xLabel = "模拟�
       point.setAttribute("cy", y(series[0].value(row)));
     };
   }
+  return {left, right:width - right, top, bottom:height - bottom, x, y,
+    timeAt:px => xMin + (px - left) * (xMax - xMin) / (width - left - right)};
 }
+
+const resourcePercent = (used, total) => total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : 0;
 
 function renderUnifiedMetrics(metrics, summary, active) {
   const win = metrics?.measurement_window_sec;

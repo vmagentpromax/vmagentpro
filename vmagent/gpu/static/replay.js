@@ -14,6 +14,9 @@
   let manifestPolicy = null;
   let playing = false, playTimer, compare = null, branching = false;
   let branchCursors = [];
+  let resourceTrack = null, resourceTimer = null, resourcePointer = null;
+  const resourceSvg = $("resource-history-chart"), resourceSlider = $("resource-slider");
+  const resourceTooltip = $("resource-history-tooltip");
 
   function updateCandidateButtons() {
     $("replay-candidates").querySelectorAll("button").forEach(button => {
@@ -37,15 +40,21 @@
     updateCandidateButtons();
   }
 
-  function showView(replay) {
-    $("run-view").hidden = replay;
-    $("replay-view").hidden = !replay;
-    $("show-run").classList.toggle("selected", !replay);
-    $("show-replay").classList.toggle("selected", replay);
-    $("show-run").setAttribute("aria-pressed", !replay);
-    $("show-replay").setAttribute("aria-pressed", replay);
-    if (replay) refresh(lastState);
-    else togglePlayback(false);
+  function showView(view) {
+    for (const name of ["run", "replay", "comparison"]) {
+      const active = name === view;
+      $(`${name}-view`).hidden = !active;
+      $(`show-${name}`).classList.toggle("selected", active);
+      $(`show-${name}`).setAttribute("aria-pressed", active);
+    }
+    if (view === "replay") refresh(lastState);
+    else {
+      togglePlayback(false);
+      pauseResourcePlayback();
+      resourcePointer = null;
+      resourceTooltip.hidden = true;
+    }
+    document.dispatchEvent(new CustomEvent("experiment-view", {detail:view}));
   }
 
   function refresh(state) {
@@ -57,6 +66,8 @@
       manifestPolicy = null;
       frames = checkpoint = compare = null;
       branchCursors = [];
+      resourceTrack = resourcePointer = null;
+      pauseResourcePlayback();
       index = 0;
       pendingIndex = null;
       branching = false;
@@ -67,9 +78,10 @@
       $("replay-play").disabled = $("replay-prev").disabled = $("replay-next").disabled = true;
       $("replay-position").textContent = "";
       $("replay-fork-status").textContent = "";
-      for (const id of ["replay-controls", "replay-state", "replay-decision", "replay-comparison"]) $(id).hidden = true;
+      for (const id of ["replay-controls", "replay-state", "replay-demand", "replay-decision", "replay-comparison"]) $(id).hidden = true;
     }
     if ($("replay-view").hidden) return;
+    refreshResourceHistory(state);
     if (state.replay_available) {
       if (!ready) {
         ready = true;
@@ -80,6 +92,193 @@
         ? "实验结束后可打开已记录的决策。"
         : "请选择统一接口策略，勾选「记录决策以启用回放与分叉」，再开始实验。";
     }
+  }
+
+  function refreshResourceHistory({summary, history = [], status, run_id: id}) {
+    const available = Boolean(summary && history.length);
+    $("resource-empty").hidden = available;
+    $("resource-content").hidden = !available;
+    if (!available) return;
+    resourceTrack ??= {id, position:null, follow:true};
+    const track = resourceTrack;
+    if (track.finished && track.status === status) return;
+    track.summary = summary;
+    track.rows = history;
+    track.status = status;
+    track.finished = ["completed", "cancelled", "failed"].includes(status);
+    if (["completed", "cancelled"].includes(status) && (history[0].time_sec > 0 || history.length >= 2000)) {
+      void loadCompleteResourceHistory(track);
+    }
+    drawResourceHistory();
+  }
+
+  function readResourceEvents(text) {
+    const data = text.replace(/^\uFEFF/, "");
+    const rows = [];
+    let columns, fields = [], field = "", quoted = false;
+    for (let i = 0; i <= data.length; i++) {
+      const char = data[i] ?? "\n";
+      if (char === '"') {
+        if (quoted && data[i + 1] === '"') { field += char; i++; }
+        else quoted = !quoted;
+      } else if (!quoted && (char === "," || char === "\n" || char === "\r")) {
+        fields.push(field);
+        field = "";
+        if (char === ",") continue;
+        if (char === "\r" && data[i + 1] === "\n") i++;
+        if (!columns) {
+          columns = ["time_sec", "gpu_reserved", "cpu_reserved_cores"].map(name => fields.indexOf(name));
+          if (columns.some(index => index < 0)) throw new Error("事件文件缺少资源字段");
+        } else if (fields.length > 1) {
+          const [time_sec, gpu_reserved, cpu_reserved_cores] = columns.map(index => Number(fields[index]));
+          if (![time_sec, gpu_reserved, cpu_reserved_cores].every(Number.isFinite)) throw new Error("事件文件包含无效坐标");
+          rows.push({time_sec, gpu_reserved, cpu_reserved_cores});
+        }
+        fields = [];
+      } else {
+        field += char;
+      }
+    }
+    if (!rows.length || quoted) throw new Error("事件文件不完整");
+    return rows;
+  }
+
+  async function loadCompleteResourceHistory(track) {
+    track.loading = true;
+    try {
+      const response = await fetch(`/api/download/${encodeURIComponent(track.id)}/events.csv`);
+      if (!response.ok) throw new Error("完整事件文件不可用");
+      const rows = readResourceEvents(await response.text());
+      if (resourceTrack !== track) return;
+      track.rows = rows;
+      track.complete = true;
+    } catch (error) {
+      track.error = error.message;
+    } finally {
+      track.loading = false;
+      if (resourceTrack === track) drawResourceHistory();
+    }
+  }
+
+  function resourceEndIndex(rows, time, limit = rows.length, inclusive = true) {
+    let low = 0, high = limit;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (rows[mid].time_sec < time || (inclusive && rows[mid].time_sec === time)) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  function resourcePathRows(rows, count) {
+    if (count <= 2400) return rows.slice(0, count);
+    // Keep extremes within each group of events so brief spikes remain visible.
+    const stride = Math.ceil(count / 400), result = [];
+    for (let start = 0; start < count; start += stride) {
+      const end = Math.min(start + stride, count) - 1;
+      let gpuLow = start, gpuHigh = start, cpuLow = start, cpuHigh = start;
+      for (let i = start + 1; i <= end; i++) {
+        if (rows[i].gpu_reserved < rows[gpuLow].gpu_reserved) gpuLow = i;
+        if (rows[i].gpu_reserved > rows[gpuHigh].gpu_reserved) gpuHigh = i;
+        if (rows[i].cpu_reserved_cores < rows[cpuLow].cpu_reserved_cores) cpuLow = i;
+        if (rows[i].cpu_reserved_cores > rows[cpuHigh].cpu_reserved_cores) cpuHigh = i;
+      }
+      for (const i of [...new Set([start, gpuLow, gpuHigh, cpuLow, cpuHigh, end])].sort((a, b) => a - b)) result.push(rows[i]);
+    }
+    return result;
+  }
+
+  function resourceReadout(row, series) {
+    const share = series.capacity ? `${fmt(series.value(row), 2)}%` : "—";
+    return `${share} · ${fmt(row[series.field])} / ${fmt(series.capacity)} ${series.unit}`;
+  }
+
+  function drawResourceHistory() {
+    const track = resourceTrack;
+    if (!track) return;
+    const {summary, rows} = track;
+    const decisionTime = checkpoint?.decision?.time_sec;
+    const decisionEvent = checkpoint?.state.history?.at(-1);
+    const following = track.follow && decisionTime != null && decisionEvent;
+    const count = following ? resourceEndIndex(rows, decisionTime, rows.length, false) : (track.position ?? rows.length - 1) + 1;
+    const visible = resourcePathRows(rows, count);
+    const latest = following ? {...decisionEvent, time_sec:decisionTime} : rows[count - 1];
+    if (following) visible.push(latest);
+    const now = following || track.position !== null ? latest.time_sec : Math.max(latest.time_sec, summary.sim_time_sec);
+    const series = [
+      ["gpu", "gpu_reserved", summary.gpu_capacity, "张", "#2563eb"],
+      ["cpu", "cpu_reserved_cores", summary.cpu_capacity_cores, "核", "#0f766e"]
+    ].map(([kind, field, capacity, unit, color]) => {
+      const item = {kind, field, capacity, unit, color, fill:true, value:row => resourcePercent(row[field], capacity)};
+      $(`resource-${kind}-latest`).textContent = resourceReadout(latest, item);
+      return item;
+    });
+    const start = Math.min(rows[0].time_sec, latest.time_sec);
+    const geometry = chart("resource-history-chart", visible, series, 100, "占用率（%）", summary.sim_time_sec, "模拟时间（秒）", false, start, now);
+    resourceSvg.insertAdjacentHTML("beforeend", `<line class="resource-history-crosshair" y1="${geometry.top}" y2="${geometry.bottom}" visibility="hidden"/>`);
+    track.plot = {geometry, count, latest, now, series, cursor:resourceSvg.lastElementChild};
+
+    const controls = track.finished && !track.loading && decisionTime == null;
+    $("resource-history-controls").hidden = !controls;
+    $("resource-history-mode").hidden = decisionTime == null;
+    $("resource-history-mode").textContent = following ? "查看完整走势" : "跟随决策时间轴";
+    if (controls) {
+      resourceSlider.max = rows.length - 1;
+      resourceSlider.value = count - 1;
+      resourceSlider.setAttribute("aria-valuetext", `模拟时间 ${fmt(now)} 秒`);
+      $("resource-prev").disabled = count <= 1;
+      $("resource-next").disabled = count >= rows.length;
+      $("resource-play").disabled = resourceSlider.disabled = rows.length < 2;
+    }
+    const position = following ? "跟随决策时间轴 · " : controls ? `事件 ${fmt(count, 0)} / ${fmt(rows.length, 0)} · ` : "";
+    $("resource-history-position").textContent = `${position}模拟 ${fmt(now)} s`;
+    const note = $("resource-history-note");
+    const recent = !track.complete && (rows[0].time_sec > 0 || rows.length >= 2000);
+    note.textContent = track.loading ? "正在读取从 0 秒开始的完整事件记录…" : recent
+      ? `${track.error ? `${track.error}。` : ""}当前显示最近 ${fmt(rows.length, 0)} 条事件，从模拟 ${fmt(rows[0].time_sec)} s 开始。`
+      : "";
+    note.hidden = !note.textContent;
+    showResourceCoordinates();
+  }
+
+  function showResourceCoordinates() {
+    const track = resourceTrack;
+    if (!track?.plot) { resourceTooltip.hidden = true; return; }
+    const {geometry, count, latest, now, series, cursor} = track.plot;
+    resourceTooltip.hidden = true;
+    cursor.setAttribute("visibility", "hidden");
+    const transform = resourcePointer && resourceSvg.getScreenCTM();
+    if (!transform) return;
+    const point = resourcePointer.matrixTransform(transform.inverse());
+    if (point.y < geometry.top || point.y > geometry.bottom || point.x < geometry.left - 4 || point.x > geometry.x(now) + 4) return;
+    const time = Math.min(now, geometry.timeAt(Math.max(geometry.left, point.x)));
+    const row = time >= latest.time_sec ? latest : track.rows[resourceEndIndex(track.rows, time, count) - 1];
+    if (!row) return;
+    const x = geometry.x(time);
+    cursor.setAttribute("x1", x);
+    cursor.setAttribute("x2", x);
+    cursor.setAttribute("visibility", "visible");
+    $("resource-tooltip-time").textContent = `模拟时间 ${fmt(time, 3)} s`;
+    for (const item of series) $(`resource-tooltip-${item.kind}`).textContent = `${item.kind.toUpperCase()} ${resourceReadout(row, item)}`;
+    const bounds = resourceSvg.parentElement.getBoundingClientRect();
+    resourceTooltip.hidden = false;
+    const offset = resourcePointer.x - bounds.left;
+    const width = resourceTooltip.offsetWidth;
+    resourceTooltip.style.left = `${Math.max(4, Math.min(offset + 12, bounds.width - width - 4))}px`;
+  }
+
+  function pauseResourcePlayback() {
+    clearInterval(resourceTimer);
+    resourceTimer = null;
+    $("resource-play").textContent = "播放走势";
+    $("resource-play").setAttribute("aria-pressed", "false");
+  }
+
+  function seekResourceEvent(target) {
+    const track = resourceTrack;
+    if (!track) return;
+    track.position = Math.max(0, Math.min(target, track.rows.length - 1));
+    drawResourceHistory();
   }
 
   async function loadTimeline(id, version) {
@@ -123,6 +322,24 @@
     if (gpuShort) return ["GPU 不足", "warn"];
     if (cpuShort) return ["CPU 不足", "warn"];
     return ["可以放置", "success"];
+  }
+
+  function renderTaskDemand({decision, state, request}) {
+    const task = $("replay-demand-task");
+    task.hidden = !request;
+    $("replay-demand-chart").hidden = !request;
+    $("replay-demand-empty").hidden = Boolean(request);
+    if (!request) return;
+
+    task.textContent = task.title = decision.pod_id;
+    const eligible = state.nodes.filter(node => request.gpu === 0 || request.allowed_gpu_types.includes(node.gpu_type));
+    for (const [kind, capacity, unit] of [["gpu", "gpu_capacity", "张"], ["cpu", "cpu_capacity_cores", "核"]]) {
+      const value = request[kind];
+      const max = eligible.reduce((largest, node) => Math.max(largest, node[capacity]), Math.max(1, value));
+      $(`replay-demand-${kind}-value`).textContent = `${fmt(value)} ${unit}`;
+      $(`replay-demand-${kind}-max`).textContent = `${fmt(max)} ${unit}`;
+      $(`replay-demand-${kind}-bar`).style.width = `${resourcePercent(value, max)}%`;
+    }
   }
 
   function renderCheckpoint(result) {
@@ -249,7 +466,15 @@
       index = targetIndex;
       checkpoint = result;
       renderPosition();
+      if (resourceTrack) {
+        pauseResourcePlayback();
+        resourceTrack.follow = true;
+        resourceTrack.position = null;
+        drawResourceHistory();
+      }
       renderCheckpoint(result);
+      renderTaskDemand(result);
+      $("replay-demand").hidden = false;
       $("replay-play").disabled = false;
       if (playing && index < frames.length - 1) {
         playTimer = setTimeout(() => { if (playing) seek(index + 1); }, 350);
@@ -360,8 +585,7 @@
     $("branch-values").textContent = `模拟 ${fmt(compare.time_sec[i])} s · 原动作 ${format(compare.original[i])} · 改选 ${format(compare.alternative[i])}`;
   }
 
-  $("show-run").onclick = () => showView(false);
-  $("show-replay").onclick = () => showView(true);
+  for (const view of ["run", "replay", "comparison"]) $(`show-${view}`).onclick = () => showView(view);
   $("replay-prev").onclick = () => { togglePlayback(false); seek((pendingIndex ?? index) - 1); };
   $("replay-next").onclick = () => { togglePlayback(false); seek((pendingIndex ?? index) + 1); };
   $("replay-play").onclick = () => {
@@ -388,5 +612,34 @@
   };
   $("branch-metric").onchange = renderComparison;
   $("branch-slider").oninput = renderBranchValues;
+  resourceSvg.onpointermove = event => {
+    resourcePointer = new DOMPoint(event.clientX, event.clientY);
+    showResourceCoordinates();
+  };
+  resourceSvg.onpointerleave = () => {
+    resourcePointer = null;
+    showResourceCoordinates();
+  };
+  resourceSlider.oninput = () => { pauseResourcePlayback(); seekResourceEvent(resourceSlider.valueAsNumber); };
+  $("resource-prev").onclick = () => { pauseResourcePlayback(); seekResourceEvent(resourceSlider.valueAsNumber - 1); };
+  $("resource-next").onclick = () => { pauseResourcePlayback(); seekResourceEvent(resourceSlider.valueAsNumber + 1); };
+  $("resource-play").onclick = () => {
+    if (resourceTimer !== null) { pauseResourcePlayback(); return; }
+    const track = resourceTrack;
+    if (!track || track.rows.length < 2) return;
+    if (track.position == null || track.position === track.rows.length - 1) seekResourceEvent(0);
+    $("resource-play").textContent = "暂停走势";
+    $("resource-play").setAttribute("aria-pressed", "true");
+    resourceTimer = setInterval(() => {
+      seekResourceEvent(track.position + 1);
+      if (track.position >= track.rows.length - 1) pauseResourcePlayback();
+    }, 120);
+  };
+  $("resource-history-mode").onclick = () => {
+    if (!resourceTrack) return;
+    resourceTrack.follow = !resourceTrack.follow;
+    resourceTrack.position = null;
+    drawResourceHistory();
+  };
   document.addEventListener("dashboard-state", event => refresh(event.detail));
 })();

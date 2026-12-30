@@ -25,6 +25,33 @@ def input_fingerprints(manifest):
     return result
 
 
+def _recorded_environment(folder, record_decisions=False):
+    manifest = json.loads((folder/"run_manifest.json").read_text(encoding="utf-8"))
+    if not manifest.get("replay_inputs") or manifest["replay_inputs"] != input_fingerprints(manifest):
+        raise ValueError("The run lacks a replay manifest or its input files have changed")
+    env, _ = make_environment(manifest["nodes"], manifest["tasks"],
+                              initial_placement=manifest["initial_placement"], **manifest["options"])
+    env.start_policy(manifest["policy"], record_decisions=record_decisions)
+    return env, manifest
+
+
+def _recorded_context(env, row, until=None):
+    context = env.next_decision(until=until)
+    if (context is None or context.time_sec != row["time_sec"]
+            or env.decision_count != row["decision_id"]
+            or (context.request.pod_id if context.request else None) != row["pod_id"]):
+        raise ValueError("Timeline differs from the recorded run")
+    return context
+
+
+def _apply_recorded_choice(env, context, row):
+    index = row["selected"]
+    actual = json.dumps(context.actions[index].detail(), sort_keys=True)
+    if actual != json.dumps(row["candidates"][index], sort_keys=True):
+        raise ValueError("Recorded choice differs from the reconstructed candidate")
+    env.apply_decision(index)
+
+
 def restore(folder, *, decision_id=None, time_sec=None, record_decisions=False):
     """Return (environment, manifest, decision row) at the requested position.
 
@@ -38,12 +65,7 @@ def restore(folder, *, decision_id=None, time_sec=None, record_decisions=False):
     if time_sec is not None:
         time_sec = number(time_sec, "time_sec")
     folder = Path(folder)
-    manifest = json.loads((folder/"run_manifest.json").read_text(encoding="utf-8"))
-    if not manifest.get("replay_inputs") or manifest["replay_inputs"] != input_fingerprints(manifest):
-        raise ValueError("The run lacks a replay manifest or its input files have changed")
-    env, _ = make_environment(manifest["nodes"], manifest["tasks"],
-                              initial_placement=manifest["initial_placement"], **manifest["options"])
-    env.start_policy(manifest["policy"], record_decisions=record_decisions)
+    env, manifest = _recorded_environment(folder, record_decisions)
     with (folder/"decisions.jsonl").open(encoding="utf-8") as handle:
         for line in handle:
             row = json.loads(line)
@@ -51,18 +73,10 @@ def restore(folder, *, decision_id=None, time_sec=None, record_decisions=False):
                 if env.next_decision(until=time_sec) is not None:
                     raise ValueError("Timeline differs from the recorded run")
                 return env, manifest, None
-            context = env.next_decision(until=time_sec)
-            if (context is None or context.time_sec != row["time_sec"]
-                    or env.decision_count != row["decision_id"]
-                    or (context.request.pod_id if context.request else None) != row["pod_id"]):
-                raise ValueError("Timeline differs from the recorded run")
+            context = _recorded_context(env, row, time_sec)
             if decision_id == row["decision_id"] or time_sec == row["time_sec"]:
                 return env, manifest, row
-            index = row["selected"]
-            actual = json.dumps(context.actions[index].detail(), sort_keys=True)
-            if actual != json.dumps(row["candidates"][index], sort_keys=True):
-                raise ValueError("Recorded choice differs from the reconstructed candidate")
-            env.apply_decision(index)
+            _apply_recorded_choice(env, context, row)
     if time_sec is None:
         raise ValueError("Decision does not exist in the recorded run")
     if env.next_decision(until=time_sec) is not None:
@@ -88,6 +102,32 @@ def decision_rows(folder):
     with (Path(folder)/"decisions.jsonl").open(encoding="utf-8") as handle:
         for line in handle:
             yield json.loads(line)
+
+
+def sample_node_resources(folder, ticks):
+    """Read sorted timestamps in one pass, including all choices at each timestamp."""
+    env, _ = _recorded_environment(folder)
+    nodes = [{"server_id": node.server_id, "gpu_type": node.gpu_type, "gpu_capacity": node.gpu_capacity,
+              "cpu_capacity_cores": node.cpu_capacity} for node in env.nodes]
+    frames = []
+    previous_tick = None
+    rows = decision_rows(folder)
+    try:
+        row = next(rows, None)
+        for tick in ticks:
+            if tick == previous_tick:
+                frames.append(frames[-1])
+                continue
+            while row is not None and row["time_sec"] <= tick:
+                _apply_recorded_choice(env, _recorded_context(env, row, tick), row)
+                row = next(rows, None)
+            if env.next_decision(until=tick) is not None:
+                raise ValueError("Timeline differs from the recorded run")
+            frames.append([(max(0., gpu), max(0., cpu)) for gpu, cpu in zip(env.free_gpu, env.free_cpu)])
+            previous_tick = tick
+    finally:
+        rows.close()
+    return {"nodes": nodes, "frames": frames}
 
 
 def timeline(folder):
