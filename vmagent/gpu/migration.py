@@ -70,6 +70,11 @@ class MigrationMixin:
         return (self.migration_base_sec + self.migration_per_gpu_sec*task.gpu
                 + self.migration_per_cpu_core_sec*task.cpu)
 
+    def _can_land_move(self, pid, landing):
+        # With live service, completing before (or exactly at) landing
+        # would leave no running task to transfer to the new host.
+        return self.pause_service or self.finish_at[pid] > landing + EPS
+
     def _within_migration_budget(self, gpu_pause_sec):
         budget = self.migration_gpu_pause_budget
         return budget is None or self.migration_gpu_pause_sec+gpu_pause_sec <= budget+EPS
@@ -93,8 +98,8 @@ class MigrationMixin:
                 for pid in pids:
                     if not self._migratable(pid):
                         continue
-                    if (not self.pause_service
-                            and self.finish_at[pid] <= self.current_time+self._move_pause(self.by_id[pid])+EPS):
+                    if not self.pause_service and not self._can_land_move(
+                            pid, self.current_time + self._move_pause(self.by_id[pid])):
                         continue
                     residents.append(pid)
                     if len(residents) > 12:
@@ -111,7 +116,7 @@ class MigrationMixin:
         return byhost
 
     def _evacuation_plans(self, req, limit, first_only, *, targets=None,
-                          destinations=None, best_per_target=False, residents=None):
+                          destinations=None, best_per_target=False, residents=None, receivers=None):
         """Port of her plans(): online, computed from current resources only.
 
         Uses no future arrivals and no frozen witness, and failure to find a plan is
@@ -121,7 +126,8 @@ class MigrationMixin:
         server_of = self.server_ids
         protect_slots = self.migration_mode == "cheap_multi" and self.migration_slot_weight > 0
         candidates = []
-        receivers = {}
+        if receivers is None:
+            receivers = {}
 
         def eligible_receivers(pid):
             task = self.by_id[pid]
@@ -162,8 +168,14 @@ class MigrationMixin:
                         continue
                     residual = {}
                     moves = []
+                    landing = self.current_time
                     for pid in subset:
                         task = self.by_id[pid]
+                        if not self.pause_service:
+                            landing += pauses[pid]
+                            if not self._can_land_move(pid, landing):
+                                break
+
                         def remaining(j):
                             return residual.get(j, (self.free_gpu[j], self.free_cpu[j]))
 
@@ -273,6 +285,10 @@ class MigrationMixin:
                                 or self.free_cpu[intermediate]+displaced.cpu+EPS < task.cpu):
                             continue
                         displaced_pause = self._move_pause(displaced)
+                        first_landing = self.current_time + displaced_pause
+                        if (not self._can_land_move(blocker, first_landing)
+                                or not self._can_land_move(outgoing, first_landing + task_pause)):
+                            continue
                         gpu_pause = displaced_pause*displaced.gpu + task_cost
                         if not self._within_migration_budget(gpu_pause):
                             continue
@@ -380,11 +396,11 @@ class MigrationMixin:
             pause = self._move_pause(task)
             if not self._within_migration_budget(pause*task.gpu):
                 break
-            if self.migration_operation.get("two_step_chain") or self._strategy is not None:
+            if self.migration_operation.get("two_step_chain") or self._strategy is not None or not self.pause_service:
                 # An intervening admission may occupy the intermediate node.
                 if (self.nodes[source].server_id != move["source"]
                         or not self._fits(task, destination)
-                        or (not self.pause_service and self.finish_at[pid] <= self.current_time+pause+EPS)):
+                        or not self._can_land_move(pid, self.current_time + pause)):
                     self._record("migration_chain_invalidated", pid)
                     break
             if self.reserve_destination:

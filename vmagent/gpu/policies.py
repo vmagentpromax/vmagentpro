@@ -5,6 +5,7 @@ import math
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
+from functools import cached_property
 from pathlib import Path
 
 
@@ -100,24 +101,25 @@ class DecisionContext:
     """
 
     def __init__(self, time_sec, request, reason, actions, queue_length,
-                 next_event_sec, nodes, running, waiting):
+                 next_event_sec, nodes, running, waiting, *, backfill_request=None):
         self.time_sec = time_sec
         self.request = request
+        self.backfill_request = backfill_request
         self.reason = reason
         self.actions = actions
         self.queue_length = queue_length
         self.next_event_sec = next_event_sec
         self._nodes, self._running, self._waiting = nodes, running, waiting
 
-    @property
+    @cached_property
     def nodes(self):
         return self._nodes()
 
-    @property
+    @cached_property
     def running(self):
         return self._running()
 
-    @property
+    @cached_property
     def waiting(self):
         return self._waiting()
 
@@ -127,11 +129,16 @@ class SchedulingPolicy(ABC):
 
     Implement deterministic, side-effect-free scoring for replay. Policies
     may compose mechanisms by scoring all four action kinds at each decision.
+    Set compare_backfill to compare placing a later request against freeing
+    resources for a blocked queue head. In these decisions context.request
+    is the head, context.backfill_request is the placeable request, and
+    action.pod_id identifies the request served by that candidate.
     """
     preemption = True
     reactive_migration = True
     proactive_migration = True
     fragmentation_scoring = True
+    compare_backfill = False
 
     @abstractmethod
     def score(self, context, action):
@@ -241,7 +248,10 @@ def load_policy(policy):
     previous = sys.modules.get(spec.name)
     sys.modules[spec.name] = module
     try:
-        spec.loader.exec_module(module)
+        # Evolution can replace a policy with another of the same byte size in
+        # the same second. Timestamp-based bytecode caches then return stale code.
+        code = compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+        exec(code, module.__dict__)
     finally:
         if previous is None:
             sys.modules.pop(spec.name, None)

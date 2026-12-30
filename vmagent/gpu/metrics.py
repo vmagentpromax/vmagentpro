@@ -27,8 +27,10 @@ the ledger is incremental rather than recomputed.
 import math
 import time
 from collections import Counter
+from copy import copy
 
 from .contract import EPS
+from .preemption import checkpointed_service
 
 START_DEADLINE_SEC = 300.
 NEW_GPU_WORK_SEC = 3600.
@@ -53,7 +55,7 @@ def interval_overlap(start_a, end_a, start_b, end_b):
     return max(0., min(end_a, end_b) - max(start_a, start_b))
 
 
-def run_segments(events, start_kind="start", end_kinds=("complete", "preempt")):
+def run_segments(events, start_kind="start", end_kinds=("complete", "preempt"), *, horizon=None):
     """Rebuild each pod's occupied intervals from the event log, preemption-aware.
 
     A task that is preempted and restarted occupies two disjoint intervals, and a
@@ -64,14 +66,15 @@ def run_segments(events, start_kind="start", end_kinds=("complete", "preempt")):
     external re-derivations do, and `tools/audit_metric_derivations.py` measures how
     badly the shortcut fails without it.
 
-    A pod still running at the end of the episode is closed at `env.current_time`, so
-    the segments cover the whole run and the integral is comparable to the engine's.
+    Open intervals end at the last event unless a later observation time is given.
+    A checkpoint can fall between two events, including during a migration.
     """
     segments = {}
     open_at = {}
     if not events:
         return segments
-    horizon = events[-1]["time_sec"]
+    if horizon is None:
+        horizon = events[-1]["time_sec"]
     for event in events:
         pid, kind, when = event["pod_id"], event["event"], event["time_sec"]
         if pid is None:
@@ -134,7 +137,9 @@ def eviction_losses(events, gpu_by_pid, checkpoint_interval):
             open_at[pid] = when
         elif kind == "preempt" and pid in open_at:
             start = open_at.pop(pid)
-            ck = start + int((when-start)//checkpoint_interval)*checkpoint_interval
+            elapsed = when - start
+            saved = checkpointed_service(elapsed, checkpoint_interval, when)
+            ck = when if saved == elapsed else start + saved
             yield pid, gpu_by_pid[pid], ck, when
         elif kind == "complete":
             open_at.pop(pid, None)
@@ -507,7 +512,7 @@ class MetricsMixin:
                                                       if classified else 0.),
                 "classification_is_instant_state_not_permanence": True}
 
-    def main_metrics(self, slo_sec=300.):
+    def main_metrics(self, slo_sec=300., *, observed_until=None):
         """The numbers the SpotGPU preemption table reports, over the measurement window.
 
         Three headline columns, because a preemption policy has three effects a reader
@@ -568,8 +573,11 @@ class MetricsMixin:
         # then, or had seconds rather than the full SLO left, has been denied its
         # observation rather than failed it. Judging maturity against the window instead
         # of against the horizon is how a five-second run reported a 0% start rate.
-        horizon = window[1] if self.end_reason == "drained" else min(window[1], self.current_time)
-        mature = [task for task in hp_gpu if task.submit_time+slo_sec <= horizon]
+        if observed_until is None:
+            observed_until = self.current_time
+        horizon = window[1] if self.end_reason == "drained" else min(window[1], observed_until)
+        mature = [task for task in hp_gpu if task.submit_time+slo_sec <= horizon
+                  and self.records[task.pod_id]["status"] != "not_arrived"]
         on_time = sum(1 for task in mature if task.pod_id in first
                       and first[task.pod_id]-task.submit_time <= slo_sec)
         completed = [task for task in lp_gpu
@@ -653,9 +661,11 @@ class MetricsMixin:
         duration = window[1] - window[0]
         observed = summary["measurement_denominator_sec"]
         completion = summary["completion_evaluation"]
-        horizon = window[1] if self.end_reason == "drained" else min(window[1], self.current_time)
-        segments = run_segments(self.events)
-        migrations = run_segments(self.events, start_kind="migration_start", end_kinds=("migration_complete",))
+        snapshot_time = summary["sim_time_sec"]
+        horizon = window[1] if self.end_reason == "drained" else min(window[1], snapshot_time)
+        segments = run_segments(self.events, horizon=snapshot_time)
+        migrations = run_segments(self.events, start_kind="migration_start", end_kinds=("migration_complete",),
+                                  horizon=snapshot_time)
         migration_copies = int(self.reserve_destination) + int(self.release_source_when == "end")
         loss_in_window, evictions_in_window, lossy_evictions_in_window = Counter(), Counter(), Counter()
         for pid, gpu, spans, at in self._eviction_spans():
@@ -724,7 +734,8 @@ class MetricsMixin:
             lp = [task for task in formal if task.gpu > 0 and task.priority == "LP"]
             hp_waits = sorted(segments[task.pod_id][0][0] - task.submit_time for task in hp
                               if task.pod_id in segments)
-            mature = [task for task in hp if task.submit_time + slo_sec <= horizon]
+            mature = [task for task in hp if task.submit_time + slo_sec <= horizon
+                      and self.records[task.pod_id]["status"] != "not_arrived"]
             timely = sum(task.pod_id in segments and segments[task.pod_id][0][0] - task.submit_time <= slo_sec
                          for task in mature)
             lp_jcts = [self.records[task.pod_id]["finish_time_sec"] - task.submit_time for task in lp
@@ -779,7 +790,7 @@ class MetricsMixin:
         """Versioned, shared output for all strategies, including legacy runs."""
         with self.lock:
             summary = self.summary() if summary is None else summary
-            main = self.main_metrics()
+            main = self.main_metrics(observed_until=summary["sim_time_sec"])
             groups = self._task_group_metrics(summary, main["slo_sec"])
             # CPU-only and GPU tasks partition every task, including the opening placement.
             window_migration = {
@@ -816,20 +827,33 @@ class MetricsMixin:
                 "by_task_group": groups,
             }
 
+    def _snapshot_view(self, wall_now):
+        """Project the live ledger to one observation time without advancing the engine."""
+        if self.clock != "realtime" or self.done:
+            return self
+        end = min(self.max_sim_time, (wall_now-self.wall_start)*self.speed)
+        if end <= self.current_time:
+            return self
+        # Reuse the clock's integration rules, including migration and window clipping.
+        # Only the accumulators and demand cache touched in place need private copies.
+        view = copy(self)
+        view.model_gpu_area = self.model_gpu_area.copy()
+        view.model_cpu_area = self.model_cpu_area.copy()
+        view.defrag_wait_seconds = self.defrag_wait_seconds.copy()
+        view.defrag_high_cpu_wait_seconds = self.defrag_high_cpu_wait_seconds.copy()
+        view._free_frontiers = self._free_frontiers.copy()
+        view._integrate_to(end)
+        return view
+
     def summary(self):
         with self.lock:
+            wall_now = self.wall_end if self.wall_end is not None else time.monotonic()
+            view = self._snapshot_view(wall_now)
             duration = self.measure_end-self.measure_start
             counts = self._counts()
             waits = sorted(r["wait_sec"] for r in self.records.values() if r["wait_sec"] is not None)
             offered_gpu, offered_cpu, offered_models = self._offered_load()
-            # Snapshot includes reservations during current wall time, even between events.
-            extra = 0.
-            if self.clock == "realtime" and not self.done:
-                now = min(self.max_sim_time, max(self.current_time, (time.monotonic()-self.wall_start)*self.speed))
-                extra = max(0., min(now, self.measure_end)-max(self.current_time, self.measure_start))
-            gpu_area = self.gpu_area+(self.total_gpu-sum(self.free_gpu))*extra
-            cpu_area = self.cpu_area+(self.total_cpu*(1-self.background)-sum(self.free_cpu))*extra
-            end = self.current_time if self.done else min(self.max_sim_time, (time.monotonic()-self.wall_start)*self.speed) if self.clock == "realtime" else self.current_time
+            end = view.current_time
             measurement_covered = max(0., min(end, self.measure_end)-self.measure_start)
             # Completed runs have zero foreground after draining; incomplete runs are partial.
             denominator_sec = duration if self.end_reason == "drained" else measurement_covered
@@ -838,21 +862,21 @@ class MetricsMixin:
                 per_model[model] = {
                     "gpu_capacity": cap_g, "cpu_capacity_cores": cap_c,
                     "offered_gpu_ratio": offered_models[model]/(cap_g*duration) if cap_g else 0.,
-                    "reserved_gpu_ratio": (self.model_gpu_area.get(model, 0.)/(cap_g*denominator_sec)
+                    "reserved_gpu_ratio": (view.model_gpu_area.get(model, 0.)/(cap_g*denominator_sec)
                                            if cap_g*denominator_sec else 0.),
-                    "reserved_cpu_ratio": (self.model_cpu_area.get(model, 0.)/(cap_c*denominator_sec)+self.background
+                    "reserved_cpu_ratio": (view.model_cpu_area.get(model, 0.)/(cap_c*denominator_sec)+self.background
                                            if cap_c*denominator_sec else 0.)}
             return {"task_count": len(self.tasks), "node_count": len(self.nodes), "gpu_capacity": self.total_gpu,
                     "cpu_capacity_cores": self.total_cpu, **counts,
                     "unfinished": counts["not_arrived"]+counts["waiting"]+counts["running"],
-                    "sim_time_sec": end, "wall_time_sec": (self.wall_end if self.wall_end is not None else time.monotonic())-self.wall_start,
+                    "sim_time_sec": end, "wall_time_sec": wall_now-self.wall_start,
                     "clock": self.clock, "speed": self.speed, "end_reason": self.end_reason,
                     "measurement_window_sec": [self.measure_start, self.measure_end],
                     "measurement_denominator_sec": denominator_sec,
                     "offered_gpu_ratio": offered_gpu/(self.total_gpu*duration),
                     "offered_cpu_ratio": offered_cpu/(self.total_cpu*duration)+self.background,
-                    "reserved_gpu_ratio": gpu_area/(self.total_gpu*denominator_sec) if denominator_sec else 0.,
-                    "reserved_cpu_ratio": cpu_area/(self.total_cpu*denominator_sec)+self.background if denominator_sec else 0.,
+                    "reserved_gpu_ratio": view.gpu_area/(self.total_gpu*denominator_sec) if denominator_sec else 0.,
+                    "reserved_cpu_ratio": view.cpu_area/(self.total_cpu*denominator_sec)+self.background if denominator_sec else 0.,
                     # Her benchmark's A_GPU: allocated GPU with a mid-migration pod
                     # discounted, because its service is paused while it holds two
                     # slots. `paused(t)` is zero except while a move is in flight, but
@@ -862,14 +886,14 @@ class MetricsMixin:
                     # (112 GPU·s for one 4-GPU make-before-break move of 14 s, asserted
                     # in tools/verify_metric_formulas.py), not "equal when nothing is
                     # migrating".
-                    "effective_gpu_ratio": (self.effective_gpu_area
+                    "effective_gpu_ratio": (view.effective_gpu_area
                                             / (self.total_gpu*denominator_sec) if denominator_sec else 0.),
                     # Full-horizon, not full-episode: her denominator is the horizon
                     # itself, so a run that drains early still divides by the whole
                     # horizon. Dividing by the last simulated instant instead inflates
                     # this ratio, which is how the first version of this field came out
                     # 0.11 too high on a 10,800 s benchmark instance.
-                    "effective_gpu_ratio_full_horizon": (self.effective_gpu_area_full
+                    "effective_gpu_ratio_full_horizon": (view.effective_gpu_area_full
                                                          / (self.total_gpu*self.max_sim_time)
                                                          if self.total_gpu else 0.),
                     "per_model": per_model,
@@ -886,14 +910,14 @@ class MetricsMixin:
                     "peak_queue_length": int(self.peak_queue),
                     "peak_gpu_reserved": self.peak_gpu, "peak_cpu_reserved_cores": self.peak_cpu,
                     "cpu_background_fraction": self.background,
-                    "fragmentation": dict(self._fragmentation_metrics(),
-                        partial_node_time_ratio=(self.partial_node_time/(len(self.nodes)*denominator_sec)
+                    "fragmentation": dict(view._fragmentation_metrics(),
+                        partial_node_time_ratio=(view.partial_node_time/(len(self.nodes)*denominator_sec)
                                                  if denominator_sec else 0.),
-                        stranded_gpu_time_ratio=(self.stranded_gpu_time/(self.total_gpu*denominator_sec)
+                        stranded_gpu_time_ratio=(view.stranded_gpu_time/(self.total_gpu*denominator_sec)
                                                  if self.total_gpu and denominator_sec else 0.)),
                     "topology": self._topology_metrics(),
                     "block_classification": self._block_classification(),
-                    "migration": self._migration_metrics(),
-                    "defragmentation_evaluation": self._defragmentation_evaluation(),
-                    "completion_evaluation": self._completion_evaluation(),
+                    "migration": view._migration_metrics(),
+                    "defragmentation_evaluation": view._defragmentation_evaluation(),
+                    "completion_evaluation": view._completion_evaluation(),
                     "reservation_metrics_are_not_SM_or_CPU_execution_utilization": True}

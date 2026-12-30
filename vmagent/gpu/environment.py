@@ -39,6 +39,7 @@ import shutil
 import threading
 import time
 from collections import OrderedDict
+from itertools import islice
 from pathlib import Path
 
 from .clock import ClockMixin
@@ -521,11 +522,14 @@ class GpuSchedEnv(LedgerMixin, QueueMixin, ClockMixin, PlacementMixin, Preemptio
 
     def snapshot(self):
         with self.lock:
-            records = list(self.records.values())
-            truncated = len(records) > 2000
-            return {"summary": self.summary(), "nodes": self._node_snapshot(), "tasks": records[-2000:] if truncated else records,
-                "tasks_truncated": truncated, "tasks_total": len(records),
-                "history": [dict(row) for row in self.events[-2000:]], "events": [dict(e) for e in self.events[-300:]]}
+            # Keep the snapshot stable while the simulation continues, without
+            # materializing a list of the entire trace on every dashboard poll.
+            records = [row.copy() for row in islice(reversed(self.records.values()), 2000)]
+            records.reverse()
+            history = [dict(event) for event in self.events[-2000:]]
+            return {"summary": self.summary(), "nodes": self._node_snapshot(), "tasks": records,
+                    "tasks_truncated": len(records) < len(self.records), "tasks_total": len(self.records),
+                    "history": history, "events": history[-300:]}
 
     def _node_snapshot(self):
         return [

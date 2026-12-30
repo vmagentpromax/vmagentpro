@@ -2,11 +2,17 @@
 
 from pathlib import Path
 import csv
+import json
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
 from tools.generate_scenario import generate, read_config
+from tools.unified_evolve_eval import evaluate_weights
+from tools.unified_evolve_seed import WEIGHTS, WeightedPolicy
 from vmagent.gpu.run import make_environment
+from vmagent.gpu.scenarios import read_scenario, scene_options
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -94,3 +100,38 @@ class GenerateScenarioTests(unittest.TestCase):
         generate(read_config(EXAMPLES / "synthetic_30.yaml"), yaml_output)
         for path in json_output.iterdir():
             self.assertEqual(path.read_bytes(), (yaml_output / path.name).read_bytes(), path.name)
+
+    def test_baseline_matrix_reads_generated_manifest_and_resumes_by_input_content(self):
+        inputs = self.root / "generated"
+        output = self.root / "results"
+        generate(dict(self.config, node_count=4, gpu_load=.2, cpu_load=.2), inputs)
+        command = [sys.executable, "-m", "tools.unified_benchmarks", "--scenario-dir", str(inputs),
+                   "--policies", "fgd", "tetris", "--workers", "1", "--output", str(output), "--resume"]
+
+        def matrix():
+            result = subprocess.run(command, cwd=EXAMPLES.parent, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads((output / "matrix_manifest.json").read_text(encoding="utf-8"))
+
+        first = matrix()
+        self.assertEqual(first["scenes"], ["generated"])
+        self.assertEqual((first["succeeded"], first["resumed_cells"]), (2, 0))
+        self.assertEqual(matrix()["resumed_cells"], 2)
+        with (inputs / "tasks.csv").open("a", encoding="utf-8") as tasks:
+            tasks.write("\n")
+        self.assertEqual(matrix()["resumed_cells"], 0)
+
+    def test_evolve_evaluator_uses_generated_measurement_window(self):
+        inputs = self.root / "training"
+        generate(dict(self.config, node_count=4, window_seconds=120, service_seconds=20,
+                      initial_service_seconds=50, bursts=[], gpu_load=.8, cpu_load=0), inputs)
+        _, scene = read_scenario(inputs / "scenario.json")
+        env, _ = make_environment(scene["nodes"], scene["tasks"], scene["initial_placement"],
+                                  **scene_options(scene), migration_max_plan_moves=2,
+                                  migration_max_total_moves=16)
+        metrics = env.grouped_metrics(env.run(WeightedPolicy(WEIGHTS)))
+        cost = metrics["scheduling_cost"]
+        expected = (cost["preemption_loss_gpu_sec_window"] + cost["migration"]["gpu_pause_accrued_sec"])
+        self.assertGreater(expected, 0.)
+        evaluated = evaluate_weights(WEIGHTS, [inputs])
+        self.assertAlmostEqual(evaluated["scheduling_cost"], expected/(env.total_gpu*120.))

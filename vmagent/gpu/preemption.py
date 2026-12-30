@@ -20,7 +20,20 @@ Two things a reader should not infer from this file:
   in-flight migration" has no basis in the paper and is deliberately not
   implemented; migration semantics belong to M11's four reservation switches.
 """
+import math
+
 from .contract import EPS
+
+
+def checkpointed_service(elapsed, interval, now):
+    """Service saved in this execution segment, allowing for clock roundoff."""
+    # 1.0 // 0.1 gives 9. Subtracting two large timestamps can also lose
+    # precision, so compare the remainder to the resolution of the clock.
+    tail = elapsed % interval
+    tolerance = 2 * math.ulp(now)
+    if interval - tail <= tolerance or (elapsed >= interval and tail <= tolerance):
+        return elapsed
+    return elapsed - tail
 
 
 class PreemptionMixin:
@@ -36,13 +49,12 @@ class PreemptionMixin:
 
     def _spotgpu_victim_cost(self, pid):
         task = self.by_id[pid]
-        if self._strategy is not None:
-            elapsed = self._elapsed_service(pid)
-            return task.gpu*(elapsed-(elapsed//self.checkpoint_interval)*self.checkpoint_interval)
-        elapsed = self.current_time - self.running_start[pid]
-        checkpoints = int(elapsed // self.checkpoint_interval)
-        last_ck = self.running_start[pid] + checkpoints * self.checkpoint_interval
-        return task.gpu * (self.current_time - last_ck)
+        elapsed = self._elapsed_service(pid)
+        saved = checkpointed_service(elapsed, self.checkpoint_interval, self.current_time)
+        if self._strategy is None and saved < elapsed:
+            # Preserve the legacy timestamp-based ordering of near-tied costs.
+            return task.gpu * (self.current_time - (self.running_start[pid] + saved))
+        return task.gpu * (elapsed - saved)
 
     def _capture_eviction_work(self, pid, gpu, wasted):
         remain, cursor = wasted, self.current_time
@@ -144,8 +156,7 @@ class PreemptionMixin:
             here = self.running.get(pid, node)
             elapsed = self.current_time - self.running_start[pid]
             service = elapsed if self._strategy is None else self._elapsed_service(pid)
-            checkpoints = int(service // self.checkpoint_interval)
-            preserved_now = checkpoints * self.checkpoint_interval
+            preserved_now = checkpointed_service(service, self.checkpoint_interval, self.current_time)
             wasted = service - preserved_now
             if self._strategy is not None:
                 self._capture_eviction_work(pid, task.gpu, wasted)

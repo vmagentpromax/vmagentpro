@@ -4,11 +4,11 @@ import json
 import tempfile
 from collections import Counter
 from dataclasses import asdict, replace
-from functools import lru_cache
 
 from .contract import EPS, TaskSpec, number
 from .policies import (BUILTIN_POLICIES, Action, DecisionContext, FGD, Move, NodeView,
                        ProactivePeriodic, Request, RunningView, Tetris, choose, load_policy)
+from .preemption import checkpointed_service
 
 
 class SchedulingMixin:
@@ -69,13 +69,13 @@ class SchedulingMixin:
         for pid, j in self.running.items():
             task = self.by_id[pid]
             elapsed = self._elapsed_service(pid)
-            saved = (elapsed // self.checkpoint_interval)*self.checkpoint_interval
+            saved = checkpointed_service(elapsed, self.checkpoint_interval, self.current_time)
             rows.append(RunningView(pid, self.server_ids[j], task.priority, task.gpu, task.cpu,
                                     elapsed, self.preserved_progress.get(pid, 0.)+saved,
                                     max(0., elapsed-saved), pid != busy and self._migratable(pid)))
         return tuple(rows)
 
-    def _context(self, pid, reason, actions):
+    def _context(self, pid, reason, actions, *, backfill=None):
         event_time = self._next_policy_event()
         if event_time is not None and event_time > self.current_time:
             actions.append(Action("wait", pod_id=pid, delay_sec=event_time-self.current_time))
@@ -83,10 +83,9 @@ class SchedulingMixin:
             return None
         return DecisionContext(self.current_time, self._request(self.by_id[pid]) if pid else None,
                                reason, tuple(actions), len(self.waiting), event_time,
-                               lru_cache(maxsize=1)(self._node_views),
-                               lru_cache(maxsize=1)(self._running_views),
-                               lru_cache(maxsize=1)(lambda: tuple(self._request(self.by_id[p])
-                                                                for p in self.waiting)))
+                               self._node_views, self._running_views,
+                               lambda: tuple(self._request(self.by_id[p]) for p in self.waiting),
+                               backfill_request=self._request(self.by_id[backfill]) if backfill else None)
 
     def _placement_actions(self, pid):
         task = self.by_id[pid]
@@ -217,13 +216,13 @@ class SchedulingMixin:
                       planned_gpu_pause_sec=plan["gpu_pause_sec"],
                       two_step=plan.get("two_step_chain", False))
 
-    def _reactive_migrations(self, pid):
+    def _reactive_migrations(self, pid, *, residents=None):
         limit = self._migration_limit()
         if not limit:
             return []
         task = self.by_id[pid]
         plans = self._evacuation_plans(task, limit, self.migration_mode == "first_multi",
-                                       best_per_target=True, residents=self._migration_running_by_node)
+                                       best_per_target=True, residents=residents)
         if self.migration_two_step_chain and limit >= 2:
             direct = min(plans, key=self._score_migration_plan, default=None)
             best = self._two_step_migration_plan(task, direct)
@@ -240,6 +239,9 @@ class SchedulingMixin:
         actions = []
         residents = self._migration_residents()
         destinations = sorted(occupied)
+        # Every target in this single maintenance pass sees the same ledger
+        # and receiver pool. A move's trial reservations stay local to its plan.
+        receivers = {}
         for j in partial:
             node = self.nodes[j]
             # Evacuate one GPU host into other already occupied GPU hosts.
@@ -247,7 +249,7 @@ class SchedulingMixin:
             request = TaskSpec("", node.gpu_capacity, 0., (node.gpu_type,), 0., 0.)
             plans = self._evacuation_plans(request, limit, False, targets=(j,),
                                            destinations=destinations, best_per_target=True,
-                                           residents=residents)
+                                           residents=residents, receivers=receivers)
             actions.extend(self._migration_action(None, p, node.server_id) for p in plans)
         return actions
 
@@ -258,6 +260,23 @@ class SchedulingMixin:
                 and self.proactive_period_sec and self._migration_limit()):
             return min(self.heap[0][0], self._next_period, self.max_sim_time)
         return min(self.heap[0][0], self.max_sim_time)
+
+    def _ready_context(self, ready, maintenance):
+        self.first_block_class.setdefault(ready, "direct")
+        placements = self._placement_actions(ready)
+        if self._strategy.compare_backfill and self.queue_policy == "backfill":
+            head = next(iter(self.waiting))
+            if head != ready and not self._any_fits(self.by_id[head]):
+                reason = self._classify_block(self.by_id[head])
+                self.first_block_class.setdefault(head, reason)
+                interventions = self._preemption_actions(head) if self._strategy.preemption else []
+                if (reason == "fragmentation" and self._strategy.reactive_migration
+                        and self._migration_limit()):
+                    interventions.extend(self._reactive_migrations(head))
+                if interventions:
+                    return self._context(head, reason, placements+interventions+maintenance,
+                                         backfill=ready)
+        return self._context(ready, "direct", placements+maintenance)
 
     def _find_decision(self):
         if self.blocked_by_migration():
@@ -277,8 +296,7 @@ class SchedulingMixin:
                 self._next_period += self.proactive_period_sec
         ready = self._next_ready()
         if ready is not None:
-            self.first_block_class.setdefault(ready, "direct")
-            return self._context(ready, "direct", self._placement_actions(ready)+maintenance)
+            return self._ready_context(ready, maintenance)
         head = next(iter(self.waiting), None)
         if head is not None:
             can_preempt = self._strategy.preemption and any(self.node_spot_pids)
@@ -309,7 +327,8 @@ class SchedulingMixin:
                     demand = task.gpu, task.cpu, task.allowed_gpu_types
                     if demand not in self._migration_plan_cache and migration_probes < 2:
                         migration_probes += 1
-                        self._migration_plan_cache[demand] = self._reactive_migrations(pid)
+                        self._migration_plan_cache[demand] = self._reactive_migrations(
+                            pid, residents=self._migration_running_by_node)
                     actions.extend(a if a.pod_id == pid else replace(a, pod_id=pid)
                                    for a in self._migration_plan_cache.get(demand, ()))
                 if actions:
@@ -380,6 +399,8 @@ class SchedulingMixin:
                        "pod_id": context.request.pod_id if context.request else None,
                        "reason": context.reason, "selected": index, "scores": scores,
                        "candidates": [candidate.detail() for candidate in context.actions]}
+                if context.backfill_request is not None:
+                    row["backfill_request"] = asdict(context.backfill_request)
                 self._decision_log.write(json.dumps(row, separators=(",", ":"), allow_nan=False)+"\n")
             self.decision_count += 1
             self._decision = None

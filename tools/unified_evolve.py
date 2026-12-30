@@ -7,19 +7,24 @@ import os
 import re
 from importlib.metadata import version
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .unified_evolve_eval import TRAINING, WINDOW_SEC, evaluate_weights, read_weights
+from .unified_evolve_eval import TRAINING, WINDOW_SEC, evaluate_weights, parse_weights
 from .unified_evolve_seed import WEIGHTS
+from vmagent.gpu.replay import input_fingerprints
+from vmagent.gpu.scenarios import read_scenario, scene_options
 
 
 class NumericProposalClient:
     """Ask a small model for one JSON vector. OpenEvolve still selects parents."""
 
     def __init__(self, model):
-        from openai import AsyncOpenAI
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
         self.model = model
+        local = urlsplit(model.api_base).hostname in ("localhost", "127.0.0.1", "::1")
+        http_client = DefaultAsyncHttpxClient(trust_env=False, timeout=model.timeout) if local else None
         self.client = AsyncOpenAI(base_url=model.api_base, api_key=model.api_key,
-                                  timeout=model.timeout, max_retries=0)
+                                  timeout=model.timeout, max_retries=0, http_client=http_client)
 
     async def generate(self, prompt, **kwargs):
         return await self.generate_with_context("", [{"role": "user", "content": prompt}], **kwargs)
@@ -62,11 +67,34 @@ def main():
     parser.add_argument("--iterations", type=int, default=6)
     parser.add_argument("--numeric-proposals", action="store_true",
                         help="Ask an OpenAI-compatible server for a schema-constrained weight vector")
+    parser.add_argument("--window-cost", action="store_true",
+                        help="Clip migration and preemption costs to the same measurement window")
+    parser.add_argument("--training-scenario-dir", action="append", type=Path,
+                        help="Use a generated training scene. Repeat for multiple training scenes.")
     args = parser.parse_args()
     if not 1 <= args.iterations <= 1000:
         parser.error("--iterations must be in [1, 1000]")
     if not os.environ.get("OPENAI_API_KEY"):
         parser.error("Set OPENAI_API_KEY for the configured OpenAI-compatible provider")
+    scenario_dirs = [str(folder.resolve()) for folder in (args.training_scenario_dir or ())]
+    training = [{"nodes": size, "seed": seed} for size, seed in TRAINING]
+    if scenario_dirs:
+        try:
+            training = []
+            if len(set(scenario_dirs)) != len(scenario_dirs):
+                raise ValueError("Training scene directories must be unique")
+            for folder in scenario_dirs:
+                path = Path(folder)/"scenario.json"
+                _, entry = read_scenario(path)
+                options = scene_options(entry)
+                for key in ("nodes", "tasks", "initial_placement"):
+                    if not entry[key].is_file():
+                        raise ValueError(f"Missing {key} input in {folder}")
+                training.append({"manifest": str(path), "seed": options["seed"],
+                                 "input_fingerprints": input_fingerprints(entry),
+                                 "measurement_window_sec": options["measurement_window"]})
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            parser.error(f"Could not load training scenes: {exc}")
     from openevolve import OpenEvolve
     from openevolve.config import (Config, DatabaseConfig, EvaluatorConfig, EvolutionTraceConfig,
                                    LLMConfig, LLMModelConfig, PromptConfig)
@@ -82,7 +110,9 @@ def main():
         language="python", enforce_evolve_blocks=True, max_code_length=6000,
         llm=llm, diff_based_evolution=not args.numeric_proposals,
         database=DatabaseConfig(population_size=16, archive_size=8, num_islands=2),
-        evaluator=EvaluatorConfig(timeout=120, max_retries=0, cascade_evaluation=False),
+        evaluator=EvaluatorConfig(timeout=120, max_retries=0, cascade_evaluation=False,
+                                  evaluator_args={"scenario_dirs": scenario_dirs,
+                                                  "window_cost": args.window_cost}),
         evolution_trace=EvolutionTraceConfig(enabled=True, include_prompts=False, include_failures=True),
         prompt=PromptConfig(system_message=(
             "Tune the seven numeric values in WEIGHTS only, keeping the exact assignment syntax. "
@@ -97,21 +127,22 @@ def main():
     best = asyncio.run(evolve.run(iterations=args.iterations))
     if best is None:
         raise RuntimeError("OpenEvolve produced no best program")
-    candidate = args.output/"openevolve"/"best"/"best_program.py"
-    if not candidate.is_file():
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text(best.code, encoding="utf-8")
-    weights = read_weights(candidate)
+    # Read the winner returned by this invocation, even if an earlier run
+    # left a best_program.py in the same output directory.
+    weights = parse_weights(best.code)
     # Reconstruct from the checked-in template. Any model edits other than
     # the seven validated numeric values are discarded.
     template = seed_file.read_text(encoding="utf-8").replace(f"WEIGHTS = {WEIGHTS!r}",
                                                             f"WEIGHTS = {weights!r}")
-    (args.output/"evolved_policy.py").write_text(template, encoding="utf-8")
     report = {"openevolve_version": version("openevolve"), "model": args.model, "iterations": args.iterations,
               "numeric_proposals": args.numeric_proposals,
-              "training": [{"nodes": size, "seed": seed} for size, seed in TRAINING],
-              "window_sec": WINDOW_SEC, "initial_weights": WEIGHTS, "best_weights": weights,
-              "initial_training_metrics": evaluate_weights(WEIGHTS), "best_training_metrics": evaluate_weights(weights)}
+              "cost_scope": "window" if args.window_cost else "window_preemption_full_migration",
+              "training": training, "initial_weights": WEIGHTS, "best_weights": weights,
+              "initial_training_metrics": evaluate_weights(WEIGHTS, scenario_dirs, window_cost=args.window_cost),
+              "best_training_metrics": evaluate_weights(weights, scenario_dirs, window_cost=args.window_cost)}
+    if not scenario_dirs:
+        report["window_sec"] = WINDOW_SEC
+    (args.output/"evolved_policy.py").write_text(template, encoding="utf-8")
     (args.output/"training.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
 
